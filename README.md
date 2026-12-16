@@ -1,296 +1,281 @@
 # StellarEv_emulator
 
-Fast emulator for a 7-dimensional stellar-evolution output vector as a function of **5 initial-condition (IC) parameters** and **time**.
+A fast, differentiable emulator of the rotational evolution of low-mass stars: Rotevol spin-down on
+non-rotating YREC structure tracks. Given a star and an age it returns seven quantities, and it is written
+in JAX, so it runs under `jit`, `vmap` and `grad`.
 
-The emulator is built as a **Neural Operator / DeepONet-style model** evaluated on an internal fixed grid, plus a learned **time-mapping model**. In practice, you provide:
+This is **version 2** of the emulator. The first version, with its own README, is in
+[`legacy_v1/`](legacy_v1/).
 
-- **IC**: a vector of length **5**
-- **t_phys**: one or more **physical times**
-
-and you get back:
-
-- **y(t)**: a vector of length **7** (or a batch of them), in physical units (after de-scaling).
-
----
-
-## Which inference script should I use?
-
-This repository provides **two user-facing inference scripts**, optimized for different time regimes:
-
-- **`make_inferences_log.py`** → **best at early times** (small `t_phys`)
-  - Uses a log-time treatment to better resolve early-time dynamics.
-
-- **`make_inferences_diff.py`** → **best at late times** (large `t_phys`)
-  - Uses a time model that stays accurate when the system evolves slowly and late-time precision matters.
-
-A simple rule of thumb:
-- If your science depends on **early evolution** (small times / rapid transients), start with `make_inferences_log.py`.
-- If your science depends on **late evolution** (large times / slow drift), start with `make_inferences_diff.py`.
-
-On the test set the two variants cross over at **~1 Gyr**: below it the log variant is more
-accurate (by up to a factor ~40 in the 1-30 Myr range), between 1 and 5 Gyr they are equivalent,
-above 5 Gyr the diff variant is more accurate by a factor 2-3. See *Accuracy* below.
-
-You can also run both and stitch results if you want a single curve spanning the full time range.
+| | |
+|---|---|
+| Inputs | mass, [Fe/H], the three wind-braking parameters `PMMA` (a), `PMMB` (b), `PMMM` (m), and an age |
+| Outputs | Teff, Prot, coronal field, photospheric pressure, convective turnover time, mass-loss rate, luminosity |
+| Model | a time model (age to pseudo-time) and one output model (a DeepONet) for all seven outputs |
+| Accuracy | Prot within 0.008 dex of Rotevol for 90% of the test rows at ages above 0.1 Gyr ([Accuracy](#accuracy)) |
+| Speed | about 2 ms for a full track on one CPU core; 0.35 μs per star for batched single-age queries on a GPU |
 
 ---
 
-## Model I/O
-
-### Inputs
-
-- `IC`: shape `(5,)` or `(B, 5)` for a batch, `float32`
-- `t_phys`: scalar or array of shape `(T,)` (physical query times, in **Gyr**)
-
-The 5 initial-condition parameters, **in this exact order**, are:
-
-| idx | name    | meaning                                                                 | units         |
-|-----|---------|-------------------------------------------------------------------------|---------------|
-| 0   | `Mstar` | stellar mass                                                            | M<sub>☉</sub> |
-| 1   | `FeH`   | metallicity `[Fe/H]`                                                    | dex           |
-| 2   | `PMMA`  | rotational-evolution parameter — mass loss vs. angular velocity: `dM/dt ∝ ω^PMMA` | dimensionless |
-| 3   | `PMMB`  | rotational-evolution parameter — magnetic field vs. angular velocity: `B ∝ ω^PMMB` | dimensionless |
-| 4   | `PMMM`  | rotational-evolution parameter — angular-momentum coupling `m`: `dJ/dt ∝ B^(4m) · (dM/dt)^(1−2m)` | dimensionless |
-
-`Mstar`/`FeH` set the stellar model; `PMMA`/`PMMB`/`PMMM` are the Rotevol
-angular-momentum-evolution scaling exponents. Example (from the scripts):
-`IC = [1.0, 0.1, 1.5, 2.1, 0.3]`.
-
-> **Tip:** To reproduce a Skumanich spin-down index, set `PMMA = 2`,
-> `PMMB = 1`, and `PMMM = 0.22`.
-
-#### ⚠️ Training-set boundaries (valid input domain)
-
-The emulator was trained on **4320 simulations** sampled on a **discrete grid**.
-Predictions are only reliable **inside** the ranges below — the model
-**interpolates** within the sampled grid, and **extrapolating outside these
-ranges (or far from the sampled grid points) is not safe** and can give
-non-physical results.
-
-| idx | param   | min | max | sampled grid values                    |
-|-----|---------|-----|-----|----------------------------------------|
-| 0   | `Mstar` | 0.2 | 1.4 | 0.2 → 1.3 in steps of 0.05, then 1.4 (M<sub>☉</sub>) |
-| 1   | `FeH`   | 0.0 | 0.2 | 0.0, 0.1, 0.2 (dex)                    |
-| 2   | `PMMA`  | 1.0 | 2.0 | 1.0, 2.0                               |
-| 3   | `PMMB`  | 0.5 | 5.0 | 0.5, 1.0, 2.0, 3.0, 4.0, 5.0          |
-| 4   | `PMMM`  | 0.1 | 0.5 | 0.1, 0.2, 0.3, 0.4, 0.5               |
-
-- **Physical time `t_phys`**: the training tracks span roughly
-  **1.1×10⁻⁶ Gyr to 13.8 Gyr**. The exact valid time window is
-  IC-dependent; the inference scripts warn when a requested time falls outside
-  the model's predicted range for a given IC.
-
-### Outputs (7 channels)
-
-The emulator returns **7 predicted quantities** per query time, **in this exact order**:
-
-| idx | name       | meaning                        | units                    |
-|-----|------------|--------------------------------|--------------------------|
-| 0   | `logTeff`  | effective surface temperature  | log₁₀(K)                 |
-| 1   | `Prot`     | rotation period                | days                     |
-| 2   | `Bcoronal` | coronal magnetic field strength| B / B<sub>☉</sub> (dimensionless) |
-| 3   | `Patm`     | photospheric pressure          | cgs                      |
-| 4   | `tau_cz`   | convective turnover time       | s                        |
-| 5   | `dMdt`     | mass-loss rate                 | M<sub>☉</sub>/yr         |
-| 6   | `luminosity` | stellar luminosity           | L<sub>☉</sub>            |
-
-(These match the `output_cols` list in `data_maker.py` and the `OUTPUT_NAMES`
-labels in the inference scripts.)
-
----
-
-## Quickstart
-
-### 1) Create an environment
-You need Python + JAX + Flax (GPU optional but recommended):
+## Quick start
 
 ```bash
-python -m venv .venv
-source .venv/bin/activate
-pip install -U pip
-pip install jax jaxlib flax optax numpy scipy matplotlib autocvd
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt          # tested versions; see "Installation" for a minimal set
+python make_inferences_v2.py             # downloads the model (10 MB) on first use and prints an example
 ```
 
-> If you use CUDA, install the correct JAX build for your CUDA version (see JAX docs).
-
-### 2) Run one of the inference scripts
-
-```bash
-python make_inferences_log.py
-# or
-python make_inferences_diff.py
-```
-
-Each script contains an example section where you set:
-- `ic_single = np.array([...], dtype=np.float32)`  (length 5)
-- `user_time = np.array([...], dtype=np.float64)`  (physical times)
-
----
-
-## Using the emulator from Python
-
-Both scripts expose a `CombinedPredictor` class. Example:
+From Python:
 
 ```python
 import numpy as np
-from make_inferences_log import CombinedPredictor  # early-time
-# from make_inferences_diff import CombinedPredictor  # late-time
+from make_inferences_v2 import CombinedPredictor
 
-pred = CombinedPredictor(output_mode="physical")
+predictor = CombinedPredictor()                         # loads the model bundle
 
-ic = np.array([1.0, 0.1, 1.5, 2.1, 0.3], dtype=np.float32)  # (5,)
-tq = np.array([1e-4, 1e-2, 1e0], dtype=np.float64)
+ic = np.array([1.0, 0.0, 1.5, 2.1, 0.3])                # M, [Fe/H], PMMA, PMMB, PMMM (one star, or a batch (n, 5))
+res = predictor.predict(ic, target_time=[0.6, 2.5, 4.57])   # ages in Gyr
 
-y = pred.predict(ic, target_time=tq)  # returns 7 outputs per query time
+res["query_output"]            # (1, 3, 7)  log10 of the seven outputs at the three ages
+res["in_range"]                # (1, 3)     False where the query lies outside what the model was trained on
+res["time_physical_native"]    # (1, 3001)  ages of the whole track on the internal grid
+res["output_native"]           # (1, 3001, 7)
 ```
+
+For this star (1 M☉, solar metallicity) the emulator gives Teff = 5746 K, Prot = 13.9 d and L = 1.02 L☉ at
+4.57 Gyr. `CombinedPredictor(output_mode="linear")` returns the quantities themselves instead of their
+logarithms, and `predict(..., native=False)` skips the full tracks when only `target_time` is needed.
 
 ---
 
-## Model checkpoints (too large for GitHub)
+## Inputs
 
-The trained checkpoint folders are **not stored in this repository** because they exceed GitHub’s 100 MB file limit.
+`ic` has shape `(5,)` or `(batch, 5)`, in this order:
 
-Instead:
-- They are stored on **Zenodo**.
-- The inference scripts include a loader that:
-  1) tries to load from a **local path** (fast, offline),
-  2) otherwise **downloads** the corresponding `.zip` from Zenodo,
-  3) extracts it into the expected checkpoint folder structure,
-  4) restores the Flax/JAX checkpoint.
+| idx | name | meaning | training grid |
+|---|---|---|---|
+| 0 | `Mstar` | stellar mass (M☉) | 0.20 to 1.30 in steps of 0.05 |
+| 1 | `FeH` | metallicity [Fe/H] (dex) | 0.0, 0.1, 0.2 |
+| 2 | `PMMA` (a) | mass loss against angular velocity, `dM/dt ∝ ω^a` | 1, 2 |
+| 3 | `PMMB` (b) | magnetic field against angular velocity, `B ∝ ω^b` | 0.5, 1, 2, 3, 4, 5 |
+| 4 | `PMMM` (m) | angular-momentum coupling, `dJ/dt ∝ B^(4m) (dM/dt)^(1−2m)` | 0.1, 0.2, 0.3, 0.4, 0.5 |
 
-Zenodo record (concept DOI, always resolves to the latest version):
-```
-https://zenodo.org/records/19736518
-```
-Versions: **v2** (record 22708204, 2026-09-11) ships the Optuna-best time-diff model (latent 816, 8 layers, silu),
-which is what `make_inferences_diff.py` now expects. **v1** (record 19736519, 2026-04-24) had a
-smaller time-diff model (latent 138); the output and time (log) models are identical in both.
+Ages are in Gyr. A track starts at 3 kyr and ends at 13.8 Gyr or at the end of the main sequence (central
+hydrogen below 10⁻⁴), whichever comes first.
 
-> If you downloaded the checkpoints **before 2026-09-11**, delete
-> `checkpoints_new/deeponet_params_new_log15_time_diff/` and re-run: the loader will fetch the
-> v2 bundle. Loading the old folder with the new code fails with a `ScopeParamShapeError` on
-> `grid_basis` (expected `(3999, 816)`, found `(3999, 138)`).
+**Nothing is extrapolated silently.** Mass, metallicity, age and each wind parameter are clipped to the
+ranges above, and `res["in_range"]` is `False` for every query that was clipped.
 
-### Expected local layout
-```
-checkpoints_new/
-  deeponet_params_new_log15_output/
-    checkpoint_0/...
-  deeponet_params_new_log15_time/
-    checkpoint_0/...
-  deeponet_params_new_log15_time_diff/
-    checkpoint_0/...
-```
+Three properties of the training data that matter when you use the emulator:
 
-- `make_inferences_log.py` uses **output** + **time** (`..._time`)
-- `make_inferences_diff.py` uses **output** + **time_diff** (`..._time_diff`)
+- **Rotation starts at 50 Myr.** Before that age the period of every track is its constant launch period.
+- **Periods depend on a and b only through `c = 4mb + a − 2ma`.** Two stars with the same mass, metallicity,
+  m and c have the same Prot at every age; they differ in the coronal field and the mass-loss rate.
+- **One launch condition.** The tracks use the launch-period column set labelled "mid" in the Rotevol table.
 
-If you already have the checkpoints locally, place them under `checkpoints_new/` and the scripts will not download anything.
+## Outputs
+
+Seven channels, in this order (`res["channels"]`). The default `output_mode="physical"` returns log₁₀ values.
+
+| idx | channel | quantity | unit of the quantity |
+|---|---|---|---|
+| 0 | `logTeff` | effective temperature | K |
+| 1 | `logProt` | rotation period | d |
+| 2 | `logBcor` | coronal magnetic field | B☉ |
+| 3 | `logPatm` | photospheric pressure | cgs |
+| 4 | `logtau_cz` | convective turnover time | s |
+| 5 | `logMdot` | mass-loss rate | as in the Rotevol table |
+| 6 | `logL` | luminosity | L☉ |
 
 ---
 
-## Performance
+## How it works
 
-Measured 2026-09-11 on one NVIDIA A100 (40 GB) and an AMD EPYC 7452 CPU with JAX 0.11,
-for a solar-mass star, using `bench_emulator.py`. Each `CombinedPredictor.predict` call returns
-the full 7-channel track on the 3999-point internal grid plus the age axis (out to ~13 Gyr).
-Both predictors `jax.jit` their network forward pass at load time. One-off costs are excluded:
-model loading (~6 s) and first-call compilation (~1 s per new batch shape).
+The layout is the one of the first version, a time model followed by an output model, with three changes.
 
-| mode (log variant)               | per star, GPU | per star, CPU |
-|----------------------------------|--------------:|--------------:|
-| single star                      |        3.1 ms |        7.5 ms |
-| single star + age query          |        3.5 ms |        8.3 ms |
-| batch of 1000 stars              |       0.16 ms |       0.33 ms |
-| network forward only (2 models)  |       0.71 ms |        6.6 ms |
+1. **Pseudo-time.** Every track is resampled on 3001 nodes of a pseudo-time `u` in [0, 1] that follows where
+   the Rotevol rows are dense, so that fast and slow phases get comparable resolution.
+2. **One time model.** A network with inputs (M, [Fe/H]) gives the age of every node. It predicts positive
+   increments of log age and adds them up, so age increases with `u` by construction: nothing is sorted and
+   there is no age threshold between models. An age is turned into a pseudo-time by inverting this curve.
+3. **One output model.** A DeepONet returns the seven outputs from (M, [Fe/H], a, b, m) and the pseudo-time.
+   Its trunk is a learned table over the nodes, read linearly between them.
 
-The diff variant (`make_inferences_diff.py`) times within noise of the log variant: 3.4-4.4 ms per
-single star and 0.19 ms per star in a batch of 1000 on the GPU, for both the v1 and v2 time-diff models.
-
-**Speed-up over the physical code.** Reference timings for a 1 M☉ star evolved to 9.5 Gyr
-(stopping at central X_H < 10⁻³): non-rotating YREC track 100.2 s + rotevol 0.15 s = **100.4 s**;
-full YREC model with rotation **142.0 s** (single run, one CPU).
-
-| emulator mode (GPU)     | vs YREC + rotevol (100.4 s) | vs rotating YREC (142.0 s) |
-|-------------------------|----------------------------:|---------------------------:|
-| single star             |                    ~3 × 10⁴ |                 ~4.6 × 10⁴ |
-| batch of 1000, per star |                    ~6 × 10⁵ |                   ~9 × 10⁵ |
-
-Round numbers: four orders of magnitude for single-star latency, five to six for batched
-throughput. Reproduce with
-
-```bash
-python bench_emulator.py gpu log    # or: cpu | diff
-```
+The whole prediction is one JAX function, `predictor.emulator.predict(M, feh, a, b, m, age)`.
 
 ---
 
 ## Accuracy
 
-The two combined emulators (time model + output model) are validated against the held-out
-**test set** (10 % of the 4320 tracks, 432 stars, split seed 0). For every test star the emulator
-is run once, its predicted age axis is inverted, and the 7 outputs are evaluated at the **true age
-of every grid point**, so the errors below include both the time-model and the output-model error.
-All 7 channels are compared in log₁₀, i.e. errors are in **dex**.
+Final predictions (star parameters and a physical age in, seven outputs out) against the rows of the raw
+Rotevol table, on test tracks that were not used for training. |error| in dex, ages ≥ 0.1 Gyr:
+median / 90th / 99th percentile.
 
-Grid points where the reference age is repeated (the padded ends of the preprocessed tracks,
-12.9 % of all test points) are excluded from the age-binned statistics: there the age→output
-mapping is degenerate and an "error at the true age" is not defined.
+| Output | Version 2 (407 test tracks) | First version, log-time variant (413 test tracks) |
+|---|---|---|
+| Prot | 0.0022 / 0.0076 / 0.024 | 0.0170 / 0.0585 / 0.204 |
+| Bcor | 0.0055 / 0.0189 / 0.068 | 0.0319 / 0.1122 / 0.442 |
+| Mdot | 0.0034 / 0.0132 / 0.049 | 0.0144 / 0.0528 / 0.176 |
+| tau_cz | 0.0009 / 0.0034 / 0.020 | 0.0097 / 0.0342 / 0.110 |
+| L | 0.0008 / 0.0028 / 0.011 | 0.0067 / 0.0225 / 0.059 |
+| Patm | 0.0004 / 0.0014 / 0.006 | 0.0039 / 0.0125 / 0.036 |
+| Teff | 0.0001 / 0.0003 / 0.001 | 0.0005 / 0.0015 / 0.004 |
 
-### Scripts
+The full table, with other age ranges and the comparison versions, is
+[`evaluation_v2/final_comparison.txt`](evaluation_v2/final_comparison.txt).
 
-| script | what it does | output folder |
-|--------|--------------|---------------|
-| `compare_log.py`  | log variant vs. data: 10 example tracks, HR diagram, error histogram, q90 per age bin (+ per-point error dump `errors_log.npz`) | `plots/plots_combined_compare/` |
-| `compare_diff.py` | same for the diff variant, plus a t(u) time-map check | `plots/plots_compare_diff/` |
-| `plot_q90_log_vs_diff.py` | 7-panel figure, q90 vs. age, log vs. diff (reads the two `q90_per_age_bin_*.csv`) | `plots/plots_compare_log_vs_diff/` |
-| `plot_q90_pooled_log_vs_diff.py` | single-panel figure, q90 pooled over all channels vs. age, log axis below 1 Gyr and linear above (reads the two `errors_*.npz`) | `plots/plots_compare_log_vs_diff/` |
-| `error_stats.py` | shared helpers (log-binned histogram, padding mask, q90 per age bin, CSV/npz export) | – |
+**Between grid values the error is larger.** Each value of a parameter was left out of training in turn and
+the emulator tested on it, which puts the test at twice the grid spacing. Prot, ages ≥ 0.1 Gyr
+([`evaluation_v2_single/raw_report.txt`](evaluation_v2_single/raw_report.txt)):
 
-`compare_*.py` need a GPU/CPU with the checkpoints; the two `plot_q90_*` scripts only read the
-tables/dumps they write and run in seconds. Run them in this order:
+| Test | Prot, median / 90th / 99th percentile (dex) |
+|---|---|
+| Random test tracks (all grid values seen) | 0.0022 / 0.0076 / 0.024 |
+| Held-out mass (21 masses in turn) | 0.0098 / 0.046 / 0.23 |
+| Held-out [Fe/H] (0.1) | 0.0084 / 0.032 / 0.076 |
+| Held-out b (1, 2, 3, 4 in turn) | 0.0067 / 0.030 / 0.13 |
+| Held-out m (0.2, 0.3, 0.4 in turn) | 0.0048 / 0.025 / 0.14 |
 
-```bash
-python compare_log.py
-python compare_diff.py
-python plot_q90_log_vs_diff.py
-python plot_q90_pooled_log_vs_diff.py
+Known weak points:
+
+- **Masses of 0.25–0.45 M☉ and 0.85–1.00 M☉** interpolate worst (90th percentile of 0.04 to 0.47 dex for a
+  held-out mass). The convective turnover time jumps at the fully convective boundary near 0.35 M☉, and
+  tracks start to reach the end of the main sequence near 0.9 M☉.
+- **Between b = 1 and b = 3** Prot changes fastest and the grid is coarse.
+- **Just after 50 Myr** the error is larger: Prot 0.003 / 0.017 / 0.085 dex between 50 Myr and 0.1 Gyr.
+- **Teff, L, Patm and tau_cz do not depend on the wind parameters in Rotevol, but the emulator takes them as
+  inputs for every output.** At grid values its luminosity varies by 0.004 dex (median) across wind
+  parameters at fixed star and age; between grid values by 0.01 to 0.05 dex.
+
+![error in log Prot against age](evaluation_v2_single/fig_prot_error_vs_age.png)
+
+---
+
+## Gradients and inference
+
+```python
+import jax
+f = predictor.emulator.predict                    # (M, feh, a, b, m, age) -> (7,) log10 outputs
+jax.jacfwd(f, argnums=(2, 3, 4))(1.0, 0.0, 1.5, 2.1, 0.3, 4.57)     # derivatives with respect to a, b, m
 ```
 
-### Results
+Derivatives from JAX agree with finite differences of the emulator to 4 × 10⁻⁸
+(`check_gradients_v2.py`, [`inference_v2/gradient_check_random.txt`](inference_v2/gradient_check_random.txt)).
 
-90th percentile of |error| pooled over all channels, log variant (solid) vs. diff variant (dashed):
+`mock_inference_v2.py` recovers wind parameters from mock clusters with NUTS (NumPyro): 15 stars of 0.40 to
+1.10 M☉ with Rotevol periods and 5% noise, 48 clusters per test, 20 noise realisations each. Full tables are
+in [`inference_v2/report.txt`](inference_v2/report.txt). In short:
 
-![q90 pooled over channels vs age](plots/plots_compare_log_vs_diff/q90_pooled_vs_age_log_vs_diff.png)
+- **Periods constrain c and m.** They say nothing about a on its own: with a free, its posterior equals its
+  prior.
+- **When the true parameters sit at grid values the posteriors are right.** c is recovered to 0.6%, and the
+  68% and 95% intervals contain the truth in 66% and 94% of the fits.
+- **When they lie between grid values (tested at twice the grid spacing) the posteriors are too narrow.**
+  c is 1.5 to 1.7% off for a posterior width of 1.2 to 1.6%. Adding the emulator error to the likelihood,
+  taken from the held-out tests, repairs this for m and for b outside the range 1 to 3.
+- **Masses and age can be free as well** (18 parameters): at grid values c is recovered to 0.8% and the
+  masses to 0.016 M☉.
 
-Per channel:
+![recovered parameters against the truth](inference_v2/recovery.png)
 
-![q90 per channel vs age](plots/plots_compare_log_vs_diff/q90_vs_age_log_vs_diff.png)
+---
 
-A LaTeX caption for the pooled figure is in
-`plots/plots_compare_log_vs_diff/q90_pooled_vs_age_log_vs_diff_caption.tex`.
+## Speed
 
-Per-variant diagnostics (example tracks, HR diagram, error histogram):
-`plots/plots_combined_compare/` (log) and `plots/plots_compare_diff/` (diff).
+Measured with `bench_emulator_v2.py` in single precision on an AMD EPYC 7452 and an NVIDIA A100, on a
+shared machine. One-off costs (loading, first-call compilation) are excluded.
+
+| | 1 CPU core | GPU |
+|---|---|---|
+| Full track (3001 nodes, 7 outputs), one star | 1.9 ms | 2.2 ms |
+| Full track, per star in a batch of 1000 | 0.85 ms | 57 μs |
+| One age, one star | 0.87 ms | 2.9 ms |
+| One age, per star in a batch of 100 000 | 0.20 ms | 0.35 μs |
+| Jacobian of all outputs, one star | 1.4 ms | 0.61 ms |
+
+For reference, Rotevol alone takes 0.15 s for one track on a precomputed structure track, and the
+non-rotating YREC track it runs on takes about 100 s.
 
 ---
 
-## Notes & troubleshooting
+## Installation
 
-- **GPU selection**: the scripts call `autocvd(num_gpus=1)` at import to pick a free GPU,
-  but only if `CUDA_VISIBLE_DEVICES` is not already set. To force a device, or to run on CPU:
-  ```bash
-  CUDA_VISIBLE_DEVICES=0 python make_inferences_log.py   # specific GPU
-  CUDA_VISIBLE_DEVICES="" python make_inferences_log.py  # CPU only
-  ```
-- **First call per batch shape** takes ~1 s extra: the network forward pass is `jax.jit`-compiled
-  once per distinct input batch size. Repeated calls with the same shape are fast (see *Performance*).
-- **First run can be slow** if it has to download and extract checkpoints.
-- **Re-running the preprocessing** (`data_maker.py`, only needed to rebuild the training set) expects
-  the raw AMANDA/rotevol table `master_Prot0.dat` one directory above the repo. Point it elsewhere with
-  ```bash
-  STELLAREV_DATA=/path/to/master_Prot0.dat python data_maker.py
-  ```
-- If Zenodo filenames change, update the configuration used by `params_loader.py`.
+Python 3.12 or later. For predictions you need `jax`, `flax`, `numpy` and `scipy`. Training also needs
+`optax` and `optuna`, the mock inference `numpyro`, the figures `matplotlib`, and rebuilding the dataset
+`pandas`. `requirements.txt` lists the versions everything here was run with (JAX 0.11.0, Flax 0.12.8).
+
+JAX runs on the CPU unless you ask for a GPU. For the predictor set `STELLAREV_DEVICE=gpu` before importing
+`make_inferences_v2`. The training and evaluation scripts use a GPU unless you pass `--cpu`. In both cases
+the GPU is chosen with [`autocvd`](https://pypi.org/project/autocvd/), which waits for a free one; if you
+have set `CUDA_VISIBLE_DEVICES` yourself the predictor leaves it alone.
+
+### The model bundle
+
+The trained model is not in this repository. It is one archive, `stellarev_v2_mid_single.zip` (10 MB, MD5
+`b52993f44cc41b7560404de79810b574`), on Zenodo in the record that also holds the checkpoints of the first
+version:
+
+```
+https://zenodo.org/records/19736518
+```
+
+`CombinedPredictor()` downloads it into `release_v2/stellarev_v2_mid_single/` on first use and checks the
+MD5 sum. To install it by hand, unpack the archive into that folder; to use a mirror or a local copy, set
+`STELLAREV_BUNDLE_URL` to its address.
 
 ---
+
+## Reproducing the results
+
+The raw Rotevol table (`master_Prot0.dat`, 4.5 GB) is not distributed with this repository, and every step
+below starts from it. With the table one directory above the repository:
+
+```bash
+python data_maker_v2.py                 # dataset on the pseudo-time grid and the fixed splits -> preprocessing_v2/
+python check_data_v2.py                 # checks of the dataset
+python train_time_v2.py fit             # the time model
+python train_single_v2.py train         # the output model on the random split
+python train_single_v2.py folds --config models_v2_kde/config_single.json     # all 30 splits
+python emulator_single_v2.py            # export the model bundle -> release_v2/
+python evaluate_raw_v2.py               # final error against the raw rows, every split
+python report_v2.py                     # tables and figures -> evaluation_v2_single/
+python compare_final_v2.py              # version 2 against the first version, same measure
+python check_gradients_v2.py            # gradients against finite differences and against Rotevol
+python mock_inference_v2.py sweep --set grid       # mock clusters; also heldout_b, heldout_m, corner
+python mock_inference_v2.py report      # tables and figures -> inference_v2/
+```
+
+Every script explains its options in its first lines and with `--help`.
+
+## Files
+
+| Group | Files |
+|---|---|
+| Use the emulator | `make_inferences_v2.py` (predictor), `emulator_single_v2.py` (the JAX function and the bundle), `arch_single_don.py` (output model), `agemap_v2.py` (time model), `pseudotime.py` |
+| Data | `data_maker_v2.py`, `dataset_v2.py`, `check_data_v2.py` |
+| Training | `train_time_v2.py`, `train_single_v2.py`, `models_v2_kde/config_single.json` |
+| Evaluation | `evaluate_v2.py`, `evaluate_raw_v2.py`, `report_v2.py`, `compare_final_v2.py`, `check_offgrid_a_v2.py`, `bench_emulator_v2.py` |
+| Gradients and inference | `check_gradients_v2.py`, `mock_inference_v2.py`, `mock_report_v2.py`, `mock_figures_v2.py` |
+| Tests | `test_emulator_single_v2.py` |
+| Results | `evaluation_v2_single/` (the emulator on all splits), `evaluation_v2/` (comparison versions, and `final_comparison.txt`), `inference_v2/` |
+| Comparison versions | `emulator_v2.py`, `structure_v2.py`, `wind_relations_v2.py`, `arch_prot_don.py`, `train_prot_v2.py`, `run_folds_v2.py`, `prot_baseline_v2.py`, `mlp_baseline_v2.py`, `test_emulator_v2.py`, `models_v2_kde/config_final.json` |
+| First version | `legacy_v1/` |
+
+The comparison versions are other ways of building the emulator that were evaluated against it: structure
+tables with a network for Prot only and closed-form wind relations, plain interpolation of the grid, and a
+plain MLP in physical age. They are not needed to use the emulator, but the emulator's code imports shared
+helpers from `emulator_v2.py`, `wind_relations_v2.py` and `train_prot_v2.py`, so keep the files together.
+Their trained models are not distributed.
+
+## Tests
+
+```bash
+python test_emulator_single_v2.py       # or: pytest test_emulator_single_v2.py
+```
+
+13 tests, on the CPU. They need the model bundle; two of them also need the dataset and are skipped
+without it.
+
+## Licence
+
+GNU General Public License v3.0, see [`LICENSE`](LICENSE).

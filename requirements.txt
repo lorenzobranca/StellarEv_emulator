@@ -1,0 +1,15 @@
+# Versions the code, the tests and the reported results were run with (Python 3.12 and 3.14).
+# Predictions need only the first four.
+jax==0.11.0
+flax==0.12.8
+numpy==2.5.1
+scipy==1.18.0
+# training
+optax==0.2.8
+optuna==4.9.0
+autocvd==0.2.1
+# mock inference and figures
+numpyro==0.22.0
+matplotlib==3.11.1
+# only to rebuild the dataset from the raw table
+pandas

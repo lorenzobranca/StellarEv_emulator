@@ -1,0 +1,22 @@
+{
+ "model": {
+  "latent_dim": 256,
+  "branch_width": 512,
+  "branch_depth": 4,
+  "trunk_width": 128,
+  "trunk_depth": 5,
+  "activation": "gelu"
+ },
+ "train": {
+  "lr": 0.001,
+  "batch_size": 64,
+  "num_epochs": 1500,
+  "weight_decay": 1e-06,
+  "warmup_epochs": 20,
+  "final_lr_frac": 0.01,
+  "eval_every": 10,
+  "seed": 0,
+  "augment_a": 0.5
+ },
+ "note": "Official output model (decision 7, 2026-12-15): one DeepONet for all seven outputs, trunk = learned table over the pseudo-time grid (train_single_v2.py --coord u --trunk table), trained with augment_a = 0.5 (stars at intermediate a, built exactly from grid tracks). Three variants were tried on the random split before the augmentation was added (latent 512; latent 512 with branch width 768; weight decay 1e-4), each with 1000 epochs; none had a lower validation loss than this configuration with 1500."
+}

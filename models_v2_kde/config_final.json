@@ -1,0 +1,16 @@
+{
+ "note": "Best of the Optuna search on the KDE pseudo-time (random split, validation rms after 1500 epochs): trial 23, 0.00794 dex; 16 trials finished, 12 pruned, search stopped after 28. Trial 0 was the configuration found earlier on the closed-form coordinate (0.00897 dex).",
+ "model": {
+  "latent_dim": 64,
+  "branch_width": 256,
+  "branch_depth": 4,
+  "trunk_width": 64,
+  "trunk_depth": 5,
+  "activation": "gelu"
+ },
+ "train": {
+  "lr": 0.0022122203472763136,
+  "batch_size": 64,
+  "weight_decay": 1e-06
+ }
+}

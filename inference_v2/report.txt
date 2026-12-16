@@ -1,0 +1,109 @@
+Mock inference with NUTS: recovery of the wind parameters from the rotation periods of a mock cluster
+15 stars of 0.40 to 1.10 Msun, one age and metallicity, Rotevol periods with 5% Gaussian noise; masses, [Fe/H] and age known.
+offset: median over clusters of |posterior median - truth| (c in % of the truth). width: median posterior s.d.
+in 68/95: share of fits whose 68% / 95% interval contains the truth. |z|>2: share of clusters more than 2 s.d. off on average.
+model error: |model - Rotevol| in log Prot of the cluster stars at the true parameters.
+n.c.: share of fits that did not converge (r_hat > 1.05); they are left out of the other columns.
+
+1. b and m free, a known
+                                                          model error                      c                                    m                
+                                                n  n.c.   median / 90th     offset  width   in 68/95  |z|>2     offset   width   in 68/95  |z|>2
+                                                      %   dex                   %      %          %      %                             %      %
+held-out b, emulator, no error term            48     7   0.0088 / 0.0443    1.74   1.22   38 /  60    33     0.0191  0.0209   44 /  71    27
+held-out b, emulator, validation residuals     48     6   0.0088 / 0.0443    1.41   1.29   40 /  63    31     0.0192  0.0227   49 /  76    19
+held-out b, emulator, held-out residuals       48     6   0.0088 / 0.0443    1.20   1.95   54 /  75    21     0.0125  0.0383   71 /  90     8
+held-out b, emulator, held-out, correlated     48     6   0.0088 / 0.0443    1.26   2.58   61 /  78    21     0.0179  0.0466   73 /  91     6
+held-out b, interpolation, no error term       48    35   0.0201 / 0.3375    2.56   1.89   34 /  59    45     0.0556  0.0207   35 /  48    55
+held-out m, emulator, no error term            48     6   0.0067 / 0.0343    1.53   1.60   48 /  76    21     0.0183  0.0197   44 /  68    29
+held-out m, emulator, validation residuals     48     5   0.0067 / 0.0343    1.54   1.70   55 /  84    10     0.0187  0.0221   47 /  76    15
+held-out m, emulator, held-out residuals       48     3   0.0067 / 0.0343    1.13   2.03   64 /  90     8     0.0128  0.0332   65 /  87     6
+held-out m, emulator, held-out, correlated     48     2   0.0067 / 0.0343    1.32   2.48   66 /  90     6     0.0167  0.0372   66 /  86    12
+held-out m, interpolation, no error term       48    17   0.0037 / 0.0690    1.21   1.35   47 /  72    21     0.0267  0.0207   35 /  56    42
+grid values, emulator, no error term           48     4   0.0021 / 0.0078    0.62   1.61   66 /  94     0     0.0090  0.0224   64 /  89     0
+grid values, emulator, validation residuals    48     4   0.0021 / 0.0078    0.53   1.69   68 /  96     0     0.0087  0.0235   67 /  94     0
+grid values, emulator, held-out residuals      48     5   0.0021 / 0.0078    0.57   2.22   78 /  99     0     0.0085  0.0363   81 / 100     0
+grid values, emulator, held-out, correlated    48     2   0.0021 / 0.0078    0.74   2.72   86 /  99     0     0.0092  0.0413   86 / 100     0
+grid values, interpolation, no error term      48    55   0.0000 / 0.0008    1.61   2.07   53 /  75    36     0.0201  0.0254   50 /  69    40
+
+2. The same by held-out value and by age (emulator)
+                                                          model error                      c                                    m                
+                                                n  n.c.   median / 90th     offset  width   in 68/95  |z|>2     offset   width   in 68/95  |z|>2
+                                                      %   dex                   %      %          %      %                             %      %
+b = 1 held out, no error term                  12     0   0.0073 / 0.0351    1.43   0.86   39 /  61    42     0.0140  0.0207   50 /  78     8
+b = 1 held out, validation residuals           12     0   0.0073 / 0.0351    1.41   0.90   38 /  63    42     0.0132  0.0230   56 /  83     8
+b = 1 held out, held-out residuals             12     0   0.0073 / 0.0351    1.18   1.31   53 /  82     8     0.0070  0.0432   76 /  98     0
+b = 1 held out, held-out, correlated           12     0   0.0073 / 0.0351    1.06   1.54   58 /  85     8     0.0094  0.0550   80 /  99     0
+b = 2 held out, no error term                  12     2   0.0186 / 0.1077    4.25   0.67   11 /  20    75     0.0291  0.0142   19 /  46    50
+b = 2 held out, validation residuals           12     3   0.0186 / 0.1077    4.04   0.73    9 /  21    75     0.0357  0.0164   21 /  49    50
+b = 2 held out, held-out residuals             12     2   0.0186 / 0.1077    3.57   1.04   15 /  24    75     0.0276  0.0216   37 /  66    33
+b = 2 held out, held-out, correlated           12     3   0.0186 / 0.1077    3.84   1.38   18 /  31    75     0.0302  0.0260   35 /  68    25
+b = 3 held out, no error term                  12     9   0.0090 / 0.0237    2.15   1.89   40 /  75     8     0.0161  0.0289   53 /  79    25
+b = 3 held out, validation residuals           12     7   0.0090 / 0.0237    2.15   2.06   46 /  80     8     0.0181  0.0310   59 /  86     8
+b = 3 held out, held-out residuals             12     9   0.0090 / 0.0237    1.68   2.79   62 /  97     0     0.0166  0.0488   81 /  99     0
+b = 3 held out, held-out, correlated           12    14   0.0090 / 0.0237    1.74   3.34   73 /  99     0     0.0174  0.0583   82 / 100     0
+b = 4 held out, no error term                  12    16   0.0043 / 0.0151    0.75   2.39   66 /  89     8     0.0142  0.0221   55 /  81    25
+b = 4 held out, validation residuals           12    14   0.0043 / 0.0151    0.75   2.57   71 /  94     0     0.0114  0.0238   60 /  85     8
+b = 4 held out, held-out residuals             12    13   0.0043 / 0.0151    0.41   3.73   91 / 100     0     0.0073  0.0411   94 / 100     0
+b = 4 held out, held-out, correlated           12     6   0.0043 / 0.0151    0.46   4.68   96 / 100     0     0.0128  0.0493   97 / 100     0
+m = 0.2 held out, no error term                16     5   0.0109 / 0.0762    1.25   1.00   43 /  66    38     0.0234  0.0122   34 /  51    44
+m = 0.2 held out, validation residuals         16     7   0.0109 / 0.0762    1.29   1.20   48 /  78    19     0.0199  0.0144   40 /  59    31
+m = 0.2 held out, held-out residuals           16     4   0.0109 / 0.0762    0.89   1.25   56 /  84    19     0.0197  0.0157   44 /  67    12
+m = 0.2 held out, held-out, correlated         16     4   0.0109 / 0.0762    1.04   1.33   52 /  82    12     0.0241  0.0172   45 /  66    31
+m = 0.3 held out, no error term                16     6   0.0063 / 0.0282    1.53   1.63   52 /  78    19     0.0145  0.0216   47 /  73    31
+m = 0.3 held out, validation residuals         16     5   0.0063 / 0.0282    0.84   1.70   62 /  85    12     0.0153  0.0224   50 /  81    12
+m = 0.3 held out, held-out residuals           16     3   0.0063 / 0.0282    0.94   2.05   71 /  91     6     0.0103  0.0378   73 /  94     6
+m = 0.3 held out, held-out, correlated         16     1   0.0063 / 0.0282    1.11   2.58   71 /  89     6     0.0153  0.0417   73 /  93     6
+m = 0.4 held out, no error term                16     5   0.0045 / 0.0156    2.27   1.95   49 /  85     6     0.0196  0.0245   51 /  79    12
+m = 0.4 held out, validation residuals         16     4   0.0045 / 0.0156    2.00   2.08   54 /  89     0     0.0223  0.0258   52 /  89     0
+m = 0.4 held out, held-out residuals           16     3   0.0045 / 0.0156    1.85   2.49   65 /  95     0     0.0175  0.0401   78 /  99     0
+m = 0.4 held out, held-out, correlated         16     1   0.0045 / 0.0156    1.95   3.25   74 /  98     0     0.0151  0.0460   79 /  99     0
+held-out b, 0.6 Gyr, no error term             24    10   0.0097 / 0.0377    1.37   1.17   44 /  66    29     0.0291  0.0219   39 /  62    42
+held-out b, 0.6 Gyr, validation residuals      24     8   0.0097 / 0.0377    1.07   1.26   44 /  69    25     0.0291  0.0239   42 /  69    29
+held-out b, 0.6 Gyr, held-out residuals        24    10   0.0097 / 0.0377    0.91   1.88   61 /  80    17     0.0219  0.0437   62 /  85    12
+held-out b, 0.6 Gyr, held-out, correlated      24     9   0.0097 / 0.0377    0.91   2.55   66 /  82    17     0.0212  0.0531   64 /  87     8
+held-out b, 2.5 Gyr, no error term             24     4   0.0080 / 0.0503    1.90   1.25   33 /  54    38     0.0127  0.0186   49 /  78    12
+held-out b, 2.5 Gyr, validation residuals      24     4   0.0080 / 0.0503    1.79   1.34   36 /  57    38     0.0124  0.0204   55 /  82     8
+held-out b, 2.5 Gyr, held-out residuals        24     2   0.0080 / 0.0503    1.43   2.02   48 /  70    25     0.0092  0.0365   79 /  95     4
+held-out b, 2.5 Gyr, held-out, correlated      24     3   0.0080 / 0.0503    1.48   2.71   56 /  74    25     0.0120  0.0423   82 /  96     4
+held-out m, 0.6 Gyr, no error term             24     6   0.0063 / 0.0346    1.47   1.42   47 /  74    25     0.0194  0.0223   49 /  67    29
+held-out m, 0.6 Gyr, validation residuals      24     6   0.0063 / 0.0346    0.86   1.56   58 /  87     8     0.0220  0.0241   49 /  77    12
+held-out m, 0.6 Gyr, held-out residuals        24     4   0.0063 / 0.0346    0.75   1.94   67 /  91     8     0.0164  0.0391   68 /  89     4
+held-out m, 0.6 Gyr, held-out, correlated      24     2   0.0063 / 0.0346    1.18   2.38   69 /  92     4     0.0167  0.0440   70 /  87    12
+held-out m, 2.5 Gyr, no error term             24     5   0.0071 / 0.0342    2.02   1.89   48 /  78    17     0.0176  0.0178   39 /  68    29
+held-out m, 2.5 Gyr, validation residuals      24     5   0.0071 / 0.0342    1.90   2.00   52 /  81    12     0.0157  0.0205   46 /  75    17
+held-out m, 2.5 Gyr, held-out residuals        24     3   0.0071 / 0.0342    1.58   2.19   61 /  90     8     0.0109  0.0296   62 /  84     8
+held-out m, 2.5 Gyr, held-out, correlated      24     2   0.0071 / 0.0342    2.13   2.61   63 /  88     8     0.0127  0.0310   62 /  86    12
+grid values, 0.6 Gyr, no error term            24     6   0.0023 / 0.0077    0.48   1.36   67 /  95     0     0.0077  0.0255   64 /  88     0
+grid values, 0.6 Gyr, validation residuals     24     6   0.0023 / 0.0077    0.47   1.39   69 /  97     0     0.0076  0.0269   67 /  93     0
+grid values, 0.6 Gyr, held-out residuals       24     7   0.0023 / 0.0077    0.47   1.87   80 /  99     0     0.0100  0.0403   82 / 100     0
+grid values, 0.6 Gyr, held-out, correlated     24     4   0.0023 / 0.0077    0.66   2.40   86 /  99     0     0.0098  0.0446   86 / 100     0
+grid values, 2.5 Gyr, no error term            24     3   0.0021 / 0.0078    0.90   1.85   65 /  94     0     0.0097  0.0205   63 /  89     0
+grid values, 2.5 Gyr, validation residuals     24     1   0.0021 / 0.0078    0.81   1.91   68 /  96     0     0.0095  0.0218   66 /  95     0
+grid values, 2.5 Gyr, held-out residuals       24     2   0.0021 / 0.0078    0.71   2.39   77 / 100     0     0.0082  0.0337   80 / 100     0
+grid values, 2.5 Gyr, held-out, correlated     24     0   0.0021 / 0.0078    0.93   3.04   85 / 100     0     0.0079  0.0381   86 / 100     0
+
+3. a free as well (a, b, m), against a known, on the same clusters
+   s.d. of a: posterior standard deviation of a; its uniform prior on [1, 2] has 0.289. mean of a: posterior mean (the truth is 1 or 2).
+                                                n  n.c.   c: offset %  width %  in 68/95 %   s.d. of a  mean of a, truth 1 | 2
+held-out b, no error term, a free              24     5          0.74     1.36    47 /  72       0.269             1.51 | 1.49
+held-out b, no error term, a known             24    10          1.37     1.17    44 /  66
+held-out b, held-out residuals, a free         24     3          0.62     2.07    65 /  82       0.283             1.51 | 1.51
+held-out b, held-out residuals, a known        24    10          0.91     1.88    61 /  80
+grid values, validation residuals, a free      24     1          0.68     1.40    63 /  97       0.277             1.50 | 1.53
+grid values, validation residuals, a known     24     6          0.47     1.39    69 /  97
+
+4. Masses and age free as well (each star has Teff and Prot; Gaussian prior on log age)
+                                                          model error                      c                                    m                
+                                                n  n.c.   median / 90th     offset  width   in 68/95  |z|>2     offset   width   in 68/95  |z|>2
+                                                      %   dex                   %      %          %      %                             %      %
+held-out b, held-out residuals                  8    11   0.0068 / 0.0548    1.42   4.01   68 /  98     0     0.0184  0.0511   67 /  86    12
+                                                   log age: offset 0.0064 dex, width 0.0406 dex, in 68/95: 100 / 100 %;  masses: width 0.0189 Msun, in 68/95: 72 / 96 %
+grid values, validation residuals               8     6   0.0025 / 0.0083    0.75   3.30   83 /  98     0     0.0104  0.0348   70 /  88     0
+                                                   log age: offset 0.0012 dex, width 0.0391 dex, in 68/95: 100 / 100 %;  masses: width 0.0157 Msun, in 68/95: 69 / 95 %
+
+5. The sampler (NUTS, dense mass matrix; r_hat and effective sample size are the worst of the free parameters of a fit)
+                                          fits  draws  r_hat median / max   >1.05  n_eff median / 10th pct  divergent draws  gradients per draw  s per cluster
+periods only, a known, emulator          11520   2000     1.005 /  94.971    4.6%         256 /         79            0.08%                 8.0   25 (20 fits)
+periods only, a known, interpolation      2880   2000     1.015 / 230.518   35.6%         132 /          2            0.17%                10.0    4 (20 fits)
+periods only, a free, emulator             720   2000     1.009 /   1.446    2.9%         202 /         93            0.18%                21.6   55 (10 fits)
+masses and age free, a known, emulator     128   2000     1.005 /   2.054    8.6%         296 /         41            0.03%               133.0   367 (8 fits)

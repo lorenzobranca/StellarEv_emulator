@@ -18,3 +18,18 @@ checkpoints_new/
 *.pt
 *.pth
 *.ckpt
+
+# emulator v2: data, trained models, caches and run outputs are not in the repository
+# (the model bundle is on Zenodo and is downloaded into release_v2/ on first use)
+__pycache__/
+.venv*/
+.cache_v2/
+preprocessing_v2*/
+models_v2_*/*
+!models_v2_kde/config_single.json
+!models_v2_kde/config_final.json
+release_v2/
+inference_results_v2/
+inference_v2/runs/
+inference_v2/cache/
+inference_v2/logs/

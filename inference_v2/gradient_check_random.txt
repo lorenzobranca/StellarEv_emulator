@@ -1,0 +1,55 @@
+Gradient check of the emulator trained on the split 'random' (double precision, cpu)
+
+1. jax against central finite differences of the emulator, 300 random stars and ages (0.06 Gyr to the end of the track),
+   all 7 outputs with respect to all 6 inputs. Difference relative to the largest derivative of the point (or 1):
+   median 1.9e-09, 99th percentile 2.2e-08, maximum 4.1e-08
+   maximum by input: M 7.7e-09, FeH 4.1e-08, a 4.9e-10, b 8.8e-10, m 3.3e-09, age 3.1e-09
+   forward mode against reverse mode: largest difference 4.6e-11
+
+2. Against Rotevol, log Prot, regular grid tracks at 0.1, 0.3, 0.6, 1, 2.5, 4.5, 8 Gyr. Median / 90th / 99th percentile.
+
+   Direction: dlogProt/dc computed from the derivative in a and from the derivative in b (equal in Rotevol)
+     |dlogProt/dc| itself                 0.0832 / 0.6440 / 2.5820   (n = 26314)   dex per unit c
+     difference of the two                0.0469 / 0.3446 / 1.3105   (n = 20962)   dex per unit c
+     relative difference                  0.5037 / 1.2755 / 5.1068   (n = 20869)
+     |dlogProt/da| at m = 0.5 (0 in Rotevol)  0.0046 / 0.0127 / 0.0252   (n = 5352)   dex per unit a
+     |dlogProt/da| at constant c and m (0 in Rotevol)  0.0125 / 0.1461 / 0.6606   (n = 26314)   dex per unit a
+       by age: 0.1 Gyr 0.0084 / 0.0737;  0.3 Gyr 0.0112 / 0.1164;  0.6 Gyr 0.0127 / 0.1391;  1 Gyr 0.0136 / 0.1462;  2.5 Gyr 0.0140 / 0.1729;  4.5 Gyr 0.0143 / 0.1795;  8 Gyr 0.0161 / 0.2291
+
+   Size: dlogProt/dc of the emulator against the derivative of a spline through the Rotevol values (interior values of c)
+     |dlogProt/dc| of Rotevol             0.1237 / 0.8009 / 2.0651   (n = 20962)   dex per unit c
+     difference between the two splines   0.0097 / 0.2541 / 1.1903   (n = 20962)
+     emulator minus Rotevol               0.0182 / 0.2200 / 1.1348   (n = 20962)
+     the same, tracks not used in training 0.0205 / 0.2424 / 1.1117   (n = 2118)
+     relative: splines                    0.0905 / 0.6763 / 3.5520   (n = 20925)
+     relative: emulator minus Rotevol     0.1831 / 0.6773 / 2.7847   (n = 20925)
+     relative, tracks not used in training 0.1964 / 0.7036 / 2.8213   (n = 2117)
+     by age (emulator minus Rotevol | the two splines | tracks not used in training), dex per unit c:
+        0.1 Gyr   0.0149 / 0.1591 / 1.0820   (n = 3055) | 0.0084 / 0.2189 / 0.9815   (n = 3055) | 0.0178 / 0.1274 / 1.5710   (n = 309)
+        0.3 Gyr   0.0180 / 0.1802 / 1.0686   (n = 3055) | 0.0119 / 0.2705 / 1.9069   (n = 3055) | 0.0191 / 0.1726 / 0.9880   (n = 309)
+        0.6 Gyr   0.0184 / 0.1768 / 0.8977   (n = 3055) | 0.0116 / 0.2688 / 1.3997   (n = 3055) | 0.0218 / 0.1898 / 0.9077   (n = 309)
+          1 Gyr   0.0199 / 0.2150 / 0.8833   (n = 3055) | 0.0126 / 0.2394 / 1.3576   (n = 3055) | 0.0248 / 0.2570 / 1.0103   (n = 309)
+        2.5 Gyr   0.0193 / 0.2529 / 1.1962   (n = 3055) | 0.0102 / 0.2308 / 1.2679   (n = 3055) | 0.0236 / 0.2821 / 0.8187   (n = 309)
+        4.5 Gyr   0.0160 / 0.2623 / 1.3611   (n = 3055) | 0.0070 / 0.2370 / 0.8041   (n = 3055) | 0.0185 / 0.2601 / 1.2726   (n = 309)
+          8 Gyr   0.0211 / 0.3363 / 1.5408   (n = 2632) | 0.0066 / 0.3067 / 1.0994   (n = 2632) | 0.0186 / 0.3826 / 1.1511   (n = 264)
+
+   Difference quotient of log Prot between neighbouring grid values of b (3185 pairs of tracks), dex per unit b
+     |quotient| of Rotevol                          0.1255 / 1.0190 / 2.5137   (n = 21854)
+     emulator quotient minus Rotevol quotient       0.0031 / 0.0123 / 0.0373   (n = 21854)
+     emulator derivative at the midpoint minus Rotevol quotient   0.0116 / 0.2434 / 1.7061   (n = 21854)
+     emulator derivative at the midpoint minus its own quotient   0.0099 / 0.2447 / 1.7193   (n = 21854)
+       b = 0.5-1    |quotient| 0.1753 / 1.3219 / 3.0103   (n = 4014);  derivative at the midpoint minus quotient 0.0179 / 0.2087 / 0.9133   (n = 4014)
+       b = 1-2      |quotient| 0.3949 / 1.6199 / 2.7491   (n = 4460);  derivative at the midpoint minus quotient 0.0491 / 0.7981 / 3.6183   (n = 4460)
+       b = 2-3      |quotient| 0.1779 / 0.9113 / 2.2617   (n = 4460);  derivative at the midpoint minus quotient 0.0163 / 0.2679 / 1.5667   (n = 4460)
+       b = 3-4      |quotient| 0.0964 / 0.3684 / 1.6592   (n = 4460);  derivative at the midpoint minus quotient 0.0060 / 0.0751 / 0.7368   (n = 4460)
+       b = 4-5      |quotient| 0.0613 / 0.1872 / 1.1900   (n = 4460);  derivative at the midpoint minus quotient 0.0065 / 0.0313 / 0.4153   (n = 4460)
+
+   Difference quotient of log Prot between neighbouring grid values of m (3055 pairs of tracks), dex per unit m
+     |quotient| of Rotevol                          0.8518 / 6.1802 / 22.8578   (n = 20962)
+     emulator quotient minus Rotevol quotient       0.0216 / 0.0969 / 0.3112   (n = 20962)
+     emulator derivative at the midpoint minus Rotevol quotient   0.0390 / 1.3290 / 15.3257   (n = 20962)
+     emulator derivative at the midpoint minus its own quotient   0.0201 / 1.3309 / 15.4712   (n = 20962)
+       m = 0.1-0.2  |quotient| 1.7942 / 13.6075 / 26.3114   (n = 4906);  derivative at the midpoint minus quotient 0.1278 / 5.8973 / 31.4243   (n = 4906)
+       m = 0.2-0.3  |quotient| 1.1434 / 6.2942 / 22.3235   (n = 5352);  derivative at the midpoint minus quotient 0.0529 / 1.5219 / 15.1257   (n = 5352)
+       m = 0.3-0.4  |quotient| 0.7782 / 2.5607 / 16.9873   (n = 5352);  derivative at the midpoint minus quotient 0.0305 / 0.4083 / 6.4185   (n = 5352)
+       m = 0.4-0.5  |quotient| 0.5604 / 1.5992 / 13.0849   (n = 5352);  derivative at the midpoint minus quotient 0.0236 / 0.2440 / 4.2519   (n = 5352)
