@@ -26,6 +26,9 @@ free inputs (right), and a table of the six inputs with what was known, what was
     fit_joint          Teff and rotation periods to the 15 masses, the age, b and m
     fit_all_outputs    all seven outputs to all six inputs: the 15 masses, [Fe/H], a, b, m and the age (an idealised
                        case; the left side shows the six outputs other than Teff against Teff)
+    corner_all_inputs  the corner plot of all 20 free parameters of that fit, the 15 masses included
+Where the masses are free, three of them are in the corner of the figure (the lightest, a middle and the heaviest
+star) and a panel shows all of them.
 
 The other direction and the ingredients
     cluster_periods    from the inputs to the observable: the periods the emulator gives at the true inputs of one
@@ -614,6 +617,8 @@ def _load_fit(r, k, n_pred=400):
         rot = mi.make_cluster(ctx.ds, ctx.rot, cl["a"], cl["b"], cl["m"], cl["feh"], cl["age"])["truth"][:, [1, 0]]
         obs = obs[:, ::-1]                                                   # saved as (log Teff, log Prot)
         d["age"] = 10.0 ** d["log_age"]
+    if "M" in d:                                                             # the mass of star i on its own, for the corner plots
+        d.update({f"M{i}": d["M"][:, i] for i in range(d["M"].shape[1])})
     return dict(draws=d, obs=obs, pred=pred, rot=rot, cluster=cl, cfg=cfg, run=r, feh_range=tuple(float(v) for v in emu.feh_range))
 
 
@@ -699,11 +704,153 @@ def _observed_all(fig, box, fits, x0, y0, width, height):
             ax.set_xticklabels([])
 
 
+def _mass_label(M, unit=True):
+    return f"M$_{{{M:.2f}}}$" + (f" ({MSUN})" if unit else "")
+
+
+def _corner_priors(f0):
+    """For every scalar parameter a fit can have: the true value, the prior density (a function) and, for uniform priors,
+    the prior range. The mass of star i is 'M<i>'."""
+    cl, cfg = f0["cluster"], f0["cfg"]
+    truth = dict(a=cl["a"], b=cl["b"], m=cl["m"], age=cl["age"], feh=cl["feh"])
+    flat = lambda lo, hi: (lambda x: np.where((x >= lo) & (x <= hi), 1.0 / (hi - lo), 0.0))
+    box_of = dict(a=PRIOR["a"], b=PRIOR["b"], m=PRIOR["m"], feh=f0["feh_range"])
+    for i, Mi in enumerate(cl["M"]):
+        truth[f"M{i}"], box_of[f"M{i}"] = float(Mi), PRIOR["M"]
+    prior = {key: flat(*box_of[key]) for key in box_of}
+    if cfg["fit"] == "full":                                                 # uniform in log age
+        lo_age, hi_age = f0["run"]["meta"]["age_range_gyr"]
+        prior["age"] = lambda x: np.where((x >= lo_age) & (x <= hi_age), 1.0 / (x * np.log(hi_age / lo_age)), 0.0)
+    else:                                                                    # Gaussian in log age, centred on the true age
+        sd = float(cfg["age_prior_sd"])
+        prior["age"] = lambda x: np.exp(-0.5 * ((np.log10(x) - np.log10(cl["age"])) / sd) ** 2) / (np.sqrt(2 * np.pi) * sd * x * np.log(10.0))
+    return truth, prior, box_of
+
+
+def _corner_limits(fits, params, truth, box_of):
+    """Axis limits of the parameters of a corner plot: the range of the draws and the true value, or the whole prior
+    range when the posterior is about as wide as a uniform prior."""
+    lim = {}
+    for key, _ in params:
+        v = np.concatenate([f["draws"][key] for f in fits])
+        lo, hi = np.quantile(v, [0.001, 0.999])
+        lo, hi = min(lo, truth[key]), max(hi, truth[key])
+        lim[key] = (lo - 0.08 * (hi - lo), hi + 0.08 * (hi - lo))
+        if key in box_of and hi - lo > 0.6 * (box_of[key][1] - box_of[key][0]):
+            pad = 0.06 * (box_of[key][1] - box_of[key][0])
+            lim[key] = (box_of[key][0] - pad, box_of[key][1] + pad)
+    return lim
+
+
+def _draw_corner(fig, place, fits, params, truth, prior, lim, guide=None, bins=30, smooth=1.1, nticks=3, tick_size=7.5, label_size=8.5):
+    """The panels of a corner plot: histograms on the diagonal (with the prior and the true value), 68% and 95% contours
+    below it. `place(i, j)` gives the rectangle of the panel in row i and column j. `guide` is a cluster: the line of
+    constant 4mb + a - 2ma through its true b and m is then drawn in the (b, m) panel."""
+    import matplotlib.pyplot as plt
+    from matplotlib.colors import to_rgba
+    from matplotlib.ticker import MaxNLocator
+    from scipy.ndimage import gaussian_filter
+
+    n = len(params)
+    for i, (ky, label_y) in enumerate(params):
+        for j, (kx, label_x) in enumerate(params):
+            if j > i:
+                continue
+            a_c = fig.add_axes(place(i, j))
+            if i == j:
+                for f in fits:
+                    h, e = np.histogram(f["draws"][kx], bins=bins, range=lim[kx], density=True)
+                    a_c.stairs(h, e, color=f["color"], lw=1.2, zorder=3)
+                    a_c.stairs(h, e, color=f["color"], fill=True, alpha=0.14, lw=0, zorder=2)
+                xx = np.linspace(*lim[kx], 400)
+                a_c.plot(xx, prior[kx](xx), color=PRIOR_GREY, lw=1.0, ls=(0, (1.2, 1.6)), zorder=1)
+                a_c.axvline(truth[kx], color=INK, lw=0.9, zorder=4)
+                a_c.set_yticks([])
+                a_c.spines["left"].set_visible(False)
+                a_c.set_ylim(bottom=0)
+            else:
+                for f in fits:
+                    Hh, xe, ye = np.histogram2d(f["draws"][kx], f["draws"][ky], bins=bins, range=[lim[kx], lim[ky]])
+                    Hh = gaussian_filter(Hh, smooth)
+                    l68, l95 = _mass_levels(Hh)
+                    xc, yc = 0.5 * (xe[1:] + xe[:-1]), 0.5 * (ye[1:] + ye[:-1])
+                    if l95 < l68 < Hh.max():
+                        a_c.contourf(xc, yc, Hh.T, levels=[l95, l68, Hh.max() * 1.001], colors=[to_rgba(f["color"], 0.13), to_rgba(f["color"], 0.32)], zorder=2)
+                        a_c.contour(xc, yc, Hh.T, levels=[l95, l68], colors=[f["color"]], linewidths=[0.8, 1.3], zorder=3)
+                if guide is not None and (kx, ky) == ("b", "m"):
+                    bb, mm = np.meshgrid(np.linspace(*lim["b"], 200), np.linspace(*lim["m"], 200))
+                    a_c.contour(bb, mm, 4 * mm * bb + guide["a"] - 2 * mm * guide["a"], levels=[guide["c"]], colors=[INK2], linewidths=0.9,
+                                linestyles=[(0, (4, 2))], zorder=1)
+                a_c.axvline(truth[kx], color=INK, lw=0.7, zorder=4)
+                a_c.axhline(truth[ky], color=INK, lw=0.7, zorder=4)
+                a_c.scatter([truth[kx]], [truth[ky]], s=14 if nticks > 2 else 8, marker="s", color=INK, zorder=5)
+                a_c.set_ylim(lim[ky])
+                a_c.yaxis.set_major_locator(MaxNLocator(nticks, prune="both"))
+                a_c.tick_params(axis="y", length=3)
+            a_c.set_xlim(lim[kx])
+            a_c.xaxis.set_major_locator(MaxNLocator(nticks, prune="both"))
+            a_c.tick_params(labelsize=tick_size)
+            if i == n - 1:
+                a_c.set_xlabel(label_x, fontsize=label_size)
+                plt.setp(a_c.get_xticklabels(), rotation=35, ha="right", rotation_mode="anchor")
+            else:
+                a_c.set_xticklabels([])
+            if j == 0 and i > 0:
+                a_c.set_ylabel(label_y, fontsize=label_size)
+            elif i != j:
+                a_c.set_yticklabels([])
+
+
+def _corner_figure(fit, params, names, path, title, caption, cell=0.64, gap=0.045):
+    """Corner plot of one fit over all of `params` [(key, axis label)], with the medians and 68% intervals listed in the
+    empty corner under the plain `names` of the parameters."""
+    plt = _style()
+    import textwrap
+    from matplotlib.colors import to_rgba
+    from matplotlib.lines import Line2D
+    from matplotlib.patches import Patch
+
+    n = len(params)
+    side = n * cell + (n - 1) * gap
+    left, top = 0.72, 0.62
+    W = left + side + 0.18
+    caption = "\n".join(line for part in caption.split("\n") for line in textwrap.wrap(part, int(17.5 * W)))
+    H = top + side + 0.72 + 0.148 * (caption.count("\n") + 1) + 0.1
+    fig = plt.figure(figsize=(W, H))
+    box = lambda x, y, w, h: [x / W, 1 - (y + h) / H, w / W, h / H]          # x from the left, y from the top, inches
+    fx, fy = (lambda x: x / W), (lambda y: 1 - y / H)
+    truth, prior, box_of = _corner_priors(fit)
+    lim = _corner_limits([fit], params, truth, box_of)
+    _draw_corner(fig, lambda i, j: box(left + j * (cell + gap), top + i * (cell + gap), cell, cell), [fit], params, truth, prior, lim,
+                 nticks=2, tick_size=5.6, label_size=7.5)
+    fig.text(fx(0.14), fy(0.12), title, ha="left", va="top", fontsize=11, fontweight="bold")
+    handles = [Patch(facecolor=to_rgba(fit["color"], 0.32), edgecolor=fit["color"], label="posterior: 68% and 95% contours"),
+               Line2D([], [], color=INK, lw=0.9, marker="s", ms=3.5, label="true value"),
+               Line2D([], [], color=PRIOR_GREY, lw=1.0, ls=(0, (1.2, 1.6)), label="prior")]
+    x_tab = W - 0.18 - 4.3                                                   # the list of results, in the empty corner
+    fig.legend(handles=handles, loc="upper left", bbox_to_anchor=(fx(x_tab), fy(top + 0.05)), fontsize=8.5, handlelength=1.5, labelspacing=0.5,
+               borderaxespad=0.0)
+    y = top + 0.95
+    for x, text in ((x_tab, "input"), (x_tab + 1.15, "true value"), (x_tab + 2.2, "recovered: median and 68% interval")):
+        fig.text(fx(x), fy(y), text, ha="left", va="top", fontsize=8.0, color=INK2)
+    y += 0.25
+    for (key, _), name in zip(params, names):
+        fig.text(fx(x_tab), fy(y), name, ha="left", va="top", fontsize=8.4, color=INK, fontweight="bold")
+        fig.text(fx(x_tab + 1.15), fy(y), f"{truth[key]:g}", ha="left", va="top", fontsize=8.4, color=INK)
+        fig.text(fx(x_tab + 2.2), fy(y), _interval(fit["draws"][key]), ha="left", va="top", fontsize=8.4, color=INK)
+        y += 0.2
+    fig.text(fx(0.14), 0.06 / H, caption, fontsize=7.5, color=INK2, ha="left", va="bottom", linespacing=1.4)
+    fig.savefig(path)
+    plt.close(fig)
+    return path
+
+
 def _fit_figure(fits, params, path, title, observed, inferred, caption, bins=30, smooth=1.1):
     """A figure of one or two fits of the same mock observations.
 
     Left: what was observed, with Rotevol at the true inputs and the emulator at the posterior draws of each fit.
-    Right: the posterior of the free inputs (68% and 95% contours), and the masses when they were free.
+    Right: the posterior of the free inputs (68% and 95% contours). When the masses were free, three of them are added
+    to the corner (the lightest, a middle and the heaviest star) and all of them are shown in a panel above it.
     Below: the six inputs of the emulator, with what was known, what was free, the truth and the result.
     fits: [dict(name, color, **_load_fit(...))]; params: [(key, axis label)] of the corner."""
     plt = _style()
@@ -712,15 +859,20 @@ def _fit_figure(fits, params, path, title, observed, inferred, caption, bins=30,
     from matplotlib.lines import Line2D
     from matplotlib.patches import FancyArrowPatch, Patch, Rectangle
     from matplotlib.ticker import MaxNLocator
-    from scipy.ndimage import gaussian_filter
 
     f0 = fits[0]
     cl, cfg = f0["cluster"], f0["cfg"]
     joint, full = f0["obs"].shape[1] == 2, f0["obs"].shape[1] == 7
+    params = list(params)
+    if "M" in f0["draws"]:                                                   # three of the masses join the corner
+        for target in (cl["M"].min(), np.median(cl["M"]), cl["M"].max()):
+            i = int(np.argmin(np.abs(cl["M"] - target)))
+            params.append((f"M{i}", _mass_label(cl["M"][i])))
     n = len(params)
-    cell, gap = {2: (1.85, 0.09), 3: (1.52, 0.08)}.get(n, (1.24, 0.08))
+    cell = {2: 1.85, 3: 1.52}.get(n, max(0.98, 6.6 / n))
+    gap = 0.09 if n == 2 else 0.08 if n < 7 else 0.07
     Hc = n * cell + (n - 1) * gap                                            # the corner is a square of this side, in inches
-    XL, LW = 0.80, (4.8 if full else 3.3)                                    # left block: left edge and width of its panels
+    XL, LW = 0.80, (max(4.8, 0.66 * Hc) if full else 3.3)                    # left block: left edge and width of its panels
     XA = XL + LW + 0.14                                                      # the arrow starts here
     XC = XA + 0.86 + 0.70                                                    # left edge of the corner
     W = XC + Hc + 0.16
@@ -748,7 +900,7 @@ def _fit_figure(fits, params, path, title, observed, inferred, caption, bins=30,
         _observed_all(fig, box, fits, XL, y_block, LW, Hc)
     else:
         n_res = 2 if joint else 1
-        h_res = 0.92 if joint else 1.05
+        h_res = max(0.92, 0.19 * Hc) if joint else 1.05
         h_main = Hc - n_res * (h_res + 0.13)
         ax = fig.add_axes(box(XL, y_block, LW, h_main))
         res = [fig.add_axes(box(XL, y_block + h_main + 0.13 + i * (h_res + 0.13), LW, h_res)) for i in range(n_res)]
@@ -810,78 +962,18 @@ def _fit_figure(fits, params, path, title, observed, inferred, caption, bins=30,
     fig.text(fx(XA + 0.4), fy(y_arrow - 0.12), "NUTS, with\nthe emulator\nas the model", ha="center", va="bottom", fontsize=7.6, color=INK2, linespacing=1.3)
 
     # ---- right: the posterior of the free inputs ------------------------------------------------------------------------
-    truth = dict(a=cl["a"], b=cl["b"], m=cl["m"], age=cl["age"], feh=cl["feh"])
-    uniform = lambda lo, hi: (lambda x: np.where((x >= lo) & (x <= hi), 1.0 / (hi - lo), 0.0))
-    box_of = dict(PRIOR, feh=f0["feh_range"])
-    prior = {key: uniform(*box_of[key]) for key in ("a", "b", "m", "feh")}
-    if full:                                                                 # uniform in log age
-        lo_age, hi_age = f0["run"]["meta"]["age_range_gyr"]
-        prior["age"] = lambda x: np.where((x >= lo_age) & (x <= hi_age), 1.0 / (x * np.log(hi_age / lo_age)), 0.0)
-    else:                                                                    # Gaussian in log age, centred on the true age
-        sd = float(cfg["age_prior_sd"])
-        prior["age"] = lambda x: np.exp(-0.5 * ((np.log10(x) - np.log10(cl["age"])) / sd) ** 2) / (np.sqrt(2 * np.pi) * sd * x * np.log(10.0))
-    lim = {}
-    for key, _ in params:
-        v = np.concatenate([f["draws"][key] for f in fits])
-        lo, hi = np.quantile(v, [0.001, 0.999])
-        lo, hi = min(lo, truth[key]), max(hi, truth[key])
-        lim[key] = (lo - 0.08 * (hi - lo), hi + 0.08 * (hi - lo))
-        if key in box_of and hi - lo > 0.6 * (box_of[key][1] - box_of[key][0]):          # a posterior as wide as its prior: show the whole prior range
-            pad = 0.06 * (box_of[key][1] - box_of[key][0])
-            lim[key] = (box_of[key][0] - pad, box_of[key][1] + pad)
+    truth, prior, box_of = _corner_priors(f0)
+    lim = _corner_limits(fits, params, truth, box_of)
     guide = "a" not in f0["draws"]                                           # the line of constant 4mb + a - 2ma through the truth, when a is known
-    for i, (ky, label_y) in enumerate(params):
-        for j, (kx, label_x) in enumerate(params):
-            if j > i:
-                continue
-            a_c = fig.add_axes(box(XC + j * (cell + gap), y_block + i * (cell + gap), cell, cell))
-            if i == j:
-                for f in fits:
-                    h, e = np.histogram(f["draws"][kx], bins=bins, range=lim[kx], density=True)
-                    a_c.stairs(h, e, color=f["color"], lw=1.2, zorder=3)
-                    a_c.stairs(h, e, color=f["color"], fill=True, alpha=0.14, lw=0, zorder=2)
-                xx = np.linspace(*lim[kx], 400)
-                a_c.plot(xx, prior[kx](xx), color=PRIOR_GREY, lw=1.0, ls=(0, (1.2, 1.6)), zorder=1)
-                a_c.axvline(truth[kx], color=INK, lw=0.9, zorder=4)
-                a_c.set_yticks([])
-                a_c.spines["left"].set_visible(False)
-                a_c.set_ylim(bottom=0)
-            else:
-                for f in fits:
-                    Hh, xe, ye = np.histogram2d(f["draws"][kx], f["draws"][ky], bins=bins, range=[lim[kx], lim[ky]])
-                    Hh = gaussian_filter(Hh, smooth)
-                    l68, l95 = _mass_levels(Hh)
-                    xc, yc = 0.5 * (xe[1:] + xe[:-1]), 0.5 * (ye[1:] + ye[:-1])
-                    if l95 < l68 < Hh.max():
-                        a_c.contourf(xc, yc, Hh.T, levels=[l95, l68, Hh.max() * 1.001], colors=[to_rgba(f["color"], 0.13), to_rgba(f["color"], 0.32)], zorder=2)
-                        a_c.contour(xc, yc, Hh.T, levels=[l95, l68], colors=[f["color"]], linewidths=[0.8, 1.3], zorder=3)
-                if guide and (kx, ky) == ("b", "m"):
-                    bb, mm = np.meshgrid(np.linspace(*lim["b"], 200), np.linspace(*lim["m"], 200))
-                    a_c.contour(bb, mm, 4 * mm * bb + cl["a"] - 2 * mm * cl["a"], levels=[cl["c"]], colors=[INK2], linewidths=0.9, linestyles=[(0, (4, 2))], zorder=1)
-                a_c.axvline(truth[kx], color=INK, lw=0.7, zorder=4)
-                a_c.axhline(truth[ky], color=INK, lw=0.7, zorder=4)
-                a_c.scatter([truth[kx]], [truth[ky]], s=14, marker="s", color=INK, zorder=5)
-                a_c.set_ylim(lim[ky])
-                a_c.yaxis.set_major_locator(MaxNLocator(3, prune="both"))
-                a_c.tick_params(axis="y", length=3)
-            a_c.set_xlim(lim[kx])
-            a_c.xaxis.set_major_locator(MaxNLocator(3, prune="both"))
-            a_c.tick_params(labelsize=7.5)
-            if i == n - 1:
-                a_c.set_xlabel(label_x)
-                plt.setp(a_c.get_xticklabels(), rotation=35, ha="right", rotation_mode="anchor")
-            else:
-                a_c.set_xticklabels([])
-            if j == 0 and i > 0:
-                a_c.set_ylabel(label_y)
-            elif i != j:
-                a_c.set_yticklabels([])
+    small = cell < 1.2
+    _draw_corner(fig, lambda i, j: box(XC + j * (cell + gap), y_block + i * (cell + gap), cell, cell), fits, params, truth, prior, lim,
+                 guide=cl if guide else None, bins=bins, smooth=smooth, nticks=2 if small else 3, tick_size=6.8 if small else 7.5)
     handles = [Patch(facecolor=to_rgba(f["color"], 0.32), edgecolor=f["color"], label=f["name"]) for f in fits]
     handles.append(Line2D([], [], color=INK, lw=0.9, marker="s", ms=3.5, label="true value"))
     handles.append(Line2D([], [], color=PRIOR_GREY, lw=1.0, ls=(0, (1.2, 1.6)), label="prior"))
     if guide:
         handles.append(Line2D([], [], color=INK2, lw=0.9, ls=(0, (4, 2)), label=f"constant {COMBO}"))
-    skip = 1 if n <= 3 else 2                                                # corner columns left of the panel of the masses
+    skip = 1 if n <= 3 else 2 if n <= 6 else 3                               # corner columns left of the panel of the masses
     y_legend = y_block + (skip * (cell + gap) + 0.1 if "M" in f0["draws"] else 0.02)
     fig.legend(handles=handles, loc="upper right", bbox_to_anchor=(fx(XC + Hc), fy(y_legend)), fontsize=8, handlelength=1.5, labelspacing=0.5, borderaxespad=0.0)
     if "M" in f0["draws"]:                                                   # the masses, in the empty corner
@@ -1013,9 +1105,10 @@ def fig_fits(rows, suffix=""):
         out.append(_fit_figure([fit], [P["b"], P["m"], P["age"]], os.path.join(OUT, "fit_joint.png"),
                                "From Teff and rotation periods of a mock cluster to the inputs of the emulator: masses, age, b and m",
                                ("Observed", "Teff (0.007 dex) and rotation period (5%) of 15 stars"),
-                               ("Inferred: inputs of the emulator", "posterior of b, m and the age (corner) and of the 15 masses (top right)"),
+                               ("Inferred: inputs of the emulator", "posterior of b, m, the age and three of the 15 masses (corner), and all 15 masses (top right)"),
                                note([r]) + "\nReleased emulator, with its validation residuals as the emulator error in the likelihood. "
-                               "Masses: posterior median and 68% interval. The age prior is centred on the true age."))
+                               "The age prior is centred on the true age.\nM with a subscript is the mass of the star whose true mass is the "
+                               "subscript. Top right: all 15 masses, posterior median and 68% interval."))
 
     # every output observed, every input free
     r = find("full", True, "random", "val", (1.0, 2.0, 0.3, 0.1, 0.6))
@@ -1025,10 +1118,21 @@ def fig_fits(rows, suffix=""):
                                "From all seven outputs of the emulator to all six inputs, for one mock cluster",
                                ("Observed", "all seven outputs of 15 stars: Teff (0.007 dex), and rotation period, luminosity, coronal field, mass-loss rate,\n"
                                             "turnover time and photospheric pressure (5% each)"),
-                               ("Inferred: inputs of the emulator", "posterior of [Fe/H], a, b, m and the age (corner) and of the 15 masses (top right); every input is free"),
-                               note([r], lower=False) + " Masses: posterior median and 68% interval.\nReleased emulator, with its validation residuals of "
-                               "every output as the emulator error in the likelihood. The true a = 1 is the lower edge of its prior range.\n"
+                               ("Inferred: inputs of the emulator", "posterior of [Fe/H], a, b, m, the age and three of the 15 masses (corner), and all 15 masses (top right); "
+                                                                   "every input is free"),
+                               note([r], lower=False) + "\nM with a subscript is the mass of the star whose true mass is the subscript. "
+                               "Top right: all 15 masses, posterior median and 68% interval. corner_all_inputs.png has all 20 parameters.\n"
+                               "Released emulator, with its validation residuals of every output as the emulator error in the likelihood. "
+                               "The true a = 1 is the lower edge of its prior range.\n"
                                "An idealised case: coronal field, mass-loss rate, turnover time and photospheric pressure are not measured to 5% for real stars."))
+        masses = fit["cluster"]["M"]
+        everything = [P["feh"], P["a"], P["b"], P["m"], P["age"]] + [(f"M{i}", _mass_label(Mi, unit=False)) for i, Mi in enumerate(masses)]
+        names = ["[Fe/H]", "a", "b", "m", "age (Gyr)"] + [_mass_label(Mi, unit=False) for Mi in masses]
+        out.append(_corner_figure(fit, everything, names, os.path.join(OUT, "corner_all_inputs.png"),
+                                  "Posterior of all 20 free inputs when all seven outputs are observed: [Fe/H], a, b, m, the age and the 15 masses",
+                                  note([r], lower=False).split("\n")[0] + " The fit is the one of fit_all_outputs.png.\n"
+                                  f"M with a subscript is the mass of the star whose true mass is the subscript, in {MSUN}. "
+                                  "The true a = 1 is the lower edge of its prior range."))
     return [p for p in out if p]
 
 

@@ -178,7 +178,8 @@ in [`inference_v2/report.txt`](inference_v2/report.txt). In short:
 - **With all seven outputs observed, every input can be free** (20 parameters; one mock cluster, one noise
   realisation, 5% noise on each output and 0.007 dex on Teff): [Fe/H] is recovered to 0.004, a and b to
   0.01 each, m to 0.01 to 0.02, the age to 0.1 Gyr at 0.6 Gyr and the masses to 0.005 M☉
-  (`inference_v2/fit_all_outputs.png`). This is an idealised case: coronal field, mass-loss rate, turnover
+  (`inference_v2/fit_all_outputs.png`; `corner_all_inputs.png` is the corner plot of all 20 parameters). This is an
+  idealised case: coronal field, mass-loss rate, turnover
   time and photospheric pressure are not measured to 5% for real stars.
 
 The figures in `inference_v2/` read from the observables to the inputs of the emulator. The first one below
