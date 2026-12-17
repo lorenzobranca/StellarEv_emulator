@@ -55,7 +55,7 @@ def load_runs(tag=None):
                        divergences=z["_sampler__divergences"], steps=z["_sampler__steps"])
             for p, cov in meta["coverage"].items():
                 t, q = cov["truth"], z[f"{p}__q"]
-                row["par"][p] = dict(truth=t, z=(z[f"{p}__mean"] - t) / z[f"{p}__sd"], offset=q[:, 2] - t, sd=z[f"{p}__sd"], mean=z[f"{p}__mean"],
+                row["par"][p] = dict(truth=t, z=(z[f"{p}__mean"] - t) / z[f"{p}__sd"], offset=q[:, 2] - t, sd=z[f"{p}__sd"], mean=z[f"{p}__mean"], q=q,
                                      in68=(q[:, 1] <= t) & (t <= q[:, 3]), in95=(q[:, 0] <= t) & (t <= q[:, 4]),
                                      r_hat=z[f"{p}__r_hat"], n_eff=z[f"{p}__n_eff"])
             row["conv"] = np.max([v["r_hat"] for v in row["par"].values()], axis=0) <= R_HAT_MAX

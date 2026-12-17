@@ -176,7 +176,16 @@ in [`inference_v2/report.txt`](inference_v2/report.txt). In short:
 - **Masses and age can be free as well** (18 parameters): at grid values c is recovered to 0.8% and the
   masses to 0.016 M☉.
 
-![recovered parameters against the truth](inference_v2/recovery.png)
+The figures in `inference_v2/` read from the observables to the inputs of the emulator. The first one below
+shows every input that was fitted against its true value, for the released emulator: b and m (and a, when it
+is left free) from rotation periods alone, and the masses, the age, b and m from Teff and rotation periods.
+The second shows one fit in full: the observed periods, the posterior of the free inputs, and what each of
+the six inputs was in that fit. `recovery.png` and `coverage.png` repeat the comparison between grid
+values, and `fit_*.png` are the other single fits.
+
+![every fitted input of the emulator, recovered against its true value](inference_v2/inputs_recovered.png)
+
+![one fit: observed rotation periods, posterior of b and m, and the six inputs](inference_v2/fit_grid_values.png)
 
 ---
 

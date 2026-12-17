@@ -41,7 +41,7 @@ The emulator error can enter the likelihood as an extra variance, a table in (ma
 
     python mock_inference_v2.py run --model-split lovo/b/2 --a 1 --b 2 --m 0.3 --age 0.6
     python mock_inference_v2.py sweep --set heldout_b                 # every configuration of a set
-    python mock_inference_v2.py sweep --set corner                    # longer chains of seven single fits, for the corner plots
+    python mock_inference_v2.py sweep --set corner                    # longer chains of the seven fits that are drawn one by one
     python mock_inference_v2.py report                                # tables and figures from saved runs
 
 Without --cpu the script waits for a completely free GPU (autocvd, default mode). In the wind fit the
@@ -644,7 +644,7 @@ def config_set(name, ages=(0.6, 2.5), fehs=(0.0,)):
             for a in (1.0, 2.0):
                 for m in (0.2, 0.3, 0.4):
                     out += [dict(model_split="random", a=a, b=b, m=m, feh=f, age=t) for f in fehs for t in ages]
-    elif name == "corner":             # the single fits of the corner plots (mock_figures_v2.fig_corners), with longer chains
+    elif name == "corner":             # the fits that are drawn one by one, with a corner plot of the free inputs (mock_figures_v2.fig_fits), with longer chains
         star = dict(feh=0.0, age=0.6, m=0.3, realisations=1, warmup=1000, samples=2500, max_tree_depth=8, tag="corner")
         out = [dict(star, model_split="random", error="val", a=1.0, b=2.0),
                dict(star, model_split="lovo/b/2", error="none", a=1.0, b=2.0), dict(star, model_split="lovo/b/2", error="heldout", a=1.0, b=2.0),
@@ -682,7 +682,7 @@ def main():
         r.add_argument(f"--{k}", type=float, default=None)
     s = sub.add_parser("sweep", parents=[common], help="every configuration of a named set")
     s.add_argument("--set", required=True, choices=["heldout_b", "heldout_m", "grid", "corner"],
-                   help="corner: the seven single fits of the corner plots with longer chains, saved with the tag 'corner'")
+                   help="corner: the seven fits that are drawn one by one (fit_*.png), with longer chains, saved with the tag 'corner'")
     s.add_argument("--ages", type=float, nargs="*", default=[0.6, 2.5])
     s.add_argument("--fehs", type=float, nargs="*", default=[0.0])
     s.add_argument("--part", default=None, help="i/n: run the i-th of n slices of the set (for several processes)")

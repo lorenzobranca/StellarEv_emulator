@@ -1,44 +1,66 @@
-"""Figures of the mock inference (called by mock_report_v2.py; reads saved results only, no sampling, no GPU).
+"""Figures of the mock inference (called by mock_report_v2.py; reads the saved fits, samples nothing, uses no GPU).
 
-    recovery           for every mock cluster, how far the posterior mean of c and of m lies from the truth,
-                       in posterior standard deviations, by test and by treatment of the emulator error
-    coverage           how often the 68% and 95% intervals of c and m contain the truth, same rows
-    offset_vs_width    offset of c against its posterior width, one point per cluster
-    posterior_example  the posterior of one cluster: (b, m) with a known, without and with the error term,
-                       and (a, c) with a free, where c stays put and a takes any value of its prior range
-    cluster_periods    the periods of one mock cluster: Rotevol, the mock observations and the emulator at the
-                       true parameters, for the released emulator and for one that never saw the true b
+The inference goes from observables to the inputs of the emulator. The emulator takes six inputs, the mass and
+metallicity of a star, the wind parameters a, b and m, and the age, and returns seven outputs, of which the
+rotation period and the effective temperature are the ones observed here. A fit is given the observables of the
+15 stars of a mock cluster and returns the posterior of the inputs that were left free; the other inputs are
+known. Every figure of a fit says which is which.
+
+Summaries over all mock clusters
+    inputs_recovered   every input that was fitted, recovered against its true value (released emulator, true
+                       wind parameters at grid values). Top row: from rotation periods alone, b and m, and a when
+                       it is left free as well. Bottom row: from Teff and rotation periods with the masses and the
+                       age free as well: the masses, the age, b and m
+    recovery           b and m recovered against their true values, and the combination 4mb + a - 2ma relative to
+                       its true value, when the true wind parameters are at grid values, between the grid values of
+                       b, and between the grid values of m; without and with the emulator error in the likelihood
+    coverage           how often the 68% and 95% posterior intervals of b, m and 4mb + a - 2ma contain the truth,
+                       by test and by treatment of the emulator error
+
+Single fits, each drawn as: the observables with the emulator at the posterior draws (left), the posterior of the
+free inputs (right), and a table of the six inputs with what was known, what was free, the truth and the result
+    fit_grid_values    rotation periods to b and m, released emulator
+    fit_heldout_b2     the same with an emulator that never saw the true b = 2, without and with the error term
+    fit_heldout_b3     the same for b = 3
+    fit_a_free         rotation periods to a, b and m
+    fit_joint          Teff and rotation periods to the 15 masses, the age, b and m
+
+The other direction and the ingredients
+    cluster_periods    from the inputs to the observable: the periods the emulator gives at the true inputs of one
+                       mock cluster, against Rotevol and the mock observations, for the released emulator and for
+                       one that never saw the true b
     error_term         the emulator error that goes into the likelihood, as a map in mass and age
     gradient_check     the emulator against Rotevol: change of log Prot between neighbouring grid values of b
                        and of m, and the derivative along the direction in which Rotevol's periods do not change
                        (needs gradient_check_random.npz from check_gradients_v2.py)
-    joint_example      one fit with masses and age free: recovered masses, age against c, and (b, m)
-    corner_*           corner plots of single fits (68% and 95% contours of the posterior draws, truth marked):
-                       grid_values (b, m, c; released emulator), heldout_b2 and heldout_b3 (the same for an emulator
-                       that never saw the true b, without and with the held-out error term), a_free (a, b, m, c)
-                       and joint (b, m, c, age and three of the masses)
 
-The corner plots use the draws kept in the saved runs: 4 chains of 500 for the first realisations of a cluster.
-Runs saved with the tag 'corner' are used instead when they exist and have converged; they are the same clusters and
-the same noise realisation with longer chains (4 chains of 2500), which gives smoother contours:
+The figures of single fits use the draws kept in the saved runs: 4 chains of 500 for the first realisations of
+a cluster. Runs saved with the tag 'corner' are used instead when they exist and have converged; they are the same
+clusters and the same noise realisation with longer chains (4 chains of 2500), which gives smoother contours:
 
     python mock_inference_v2.py sweep --set corner
+
+For these figures the emulator is evaluated at the posterior draws, on the CPU (a few seconds per fit).
 """
 
 import os
+import sys
 
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "inference_v2")
-BLUE, ORANGE, AQUA = "#257de0", "#f47230", "#00b894"          # first three slots of the categorical palette
-BLUE_LIGHT, BLUE_DARK = "#84b9f3", "#1757ac"                  # two steps of the blue ramp, for an ordered pair
+BLUE, ORANGE = "#257de0", "#f47230"                           # first two slots of the categorical palette
+BLUE_LIGHT, BLUE_DARK, ORANGE_DARK = "#84b9f3", "#1757ac", "#b3470f"     # lighter and darker steps of the two hues
 BLUE_RAMP = ["#cce3fd", "#9dc8f7", "#6aabf1", "#338ced", "#2370cd", "#1757ac", "#0e3d7e"]     # sequential, light to dark
 TESTS = ("grid values", "held-out b", "held-out m")
-SIGMA_OBS = 0.05 / np.log(10.0)                               # the 5% noise in dex
-INK, INK2, GRID, BAND = "#191919", "#666666", "#e4e4e4", "#f1f1f1"
+SIGMA_OBS = 0.05 / np.log(10.0)                               # the 5% noise in Prot, in dex
+SIGMA_TEFF = 0.007                                            # the noise in Teff, in dex
+INK, INK2, GRID, BAND, PRIOR_GREY = "#191919", "#666666", "#e4e4e4", "#f1f1f1", "#9a9a9a"
 ERROR_NAMES = {"none": "no error term", "val": "validation residuals", "heldout": "held-out residuals", "heldout-cov": "held-out, correlated"}
-Z_LIMIT = 12.0
+PRIOR = dict(a=(1.0, 2.0), b=(0.5, 5.0), m=(0.1, 0.5), M=(0.2, 1.3))     # uniform priors of the fits: the ranges of the training grid
+COMBO = "4mb + a − 2ma"                                       # a and b enter the periods only through this combination
+MSUN = "M$_\\odot$"
 
 
 def _style():
@@ -59,135 +81,6 @@ def _known(rows, **kw):
     return [r for r in rows if r["fit"] == "wind" and not r["free_a"] and all(r[k] == v for k, v in kw.items())]
 
 
-def fig_recovery(rows, suffix=""):
-    plt = _style()
-    groups = []
-    for test in ("grid values", "held-out b", "held-out m"):
-        for predictor in ("emulator", "interpolation"):
-            for error in ("none", "val", "heldout", "heldout-cov"):
-                sel = _known(rows, test=test, predictor=predictor, error=error)
-                if sel:
-                    groups.append((test, predictor, error, sel))
-    if not groups:
-        return None
-    fig, axes = plt.subplots(1, 2, figsize=(7.4, 0.36 * len(groups) + 1.5), sharey=True)
-    y, yticks, labels, last = 0.0, [], [], None
-    rng = np.random.default_rng(0)
-    for test, predictor, error, sel in groups:
-        y -= 1.0 if test == last else 1.6
-        last = test
-        yticks.append(y)
-        labels.append(f"{test}:  " + (ERROR_NAMES[error] if predictor == "emulator" else "interpolation, no network"))
-        for ax, p in zip(axes, ("c", "m")):
-            z = np.array([np.mean(r["par"][p]["z"][r["conv"]]) for r in sel if r["conv"].any()])       # converged fits only
-            inside = np.abs(z) <= Z_LIMIT
-            jitter = rng.uniform(-0.28, 0.28, len(z))
-            ax.scatter(z[inside], y + jitter[inside], s=11, color=BLUE, alpha=0.75, linewidths=0.4, edgecolors="white", zorder=3)
-            for side in (-1, 1):
-                n_out = int(np.sum(~inside & (np.sign(z) == side)))
-                if n_out:
-                    ax.scatter([side * Z_LIMIT * 0.985], [y], s=26, marker=">" if side > 0 else "<", color=BLUE, zorder=3, clip_on=False)
-                    ax.text(side * Z_LIMIT * 0.93, y + 0.3, f"{n_out} beyond", ha="right" if side > 0 else "left", va="center", fontsize=6.5, color=INK2)
-    for ax, p in zip(axes, ("c", "m")):
-        ax.axvspan(-2, 2, color=BAND, zorder=0)
-        ax.axvline(0, color="#bdbdbd", lw=0.6, zorder=1)
-        ax.set_xlim(-Z_LIMIT, Z_LIMIT)
-        ax.set_ylim(y - 0.9, -0.7)
-        ax.set_xticks([-10, -5, -2, 0, 2, 5, 10])
-        ax.grid(axis="x", zorder=0)
-        ax.set_axisbelow(True)
-        ax.set_title(f"{p}", loc="left", fontweight="bold")
-        ax.set_xlabel("(posterior mean $-$ truth) / posterior s.d.")
-        ax.spines["left"].set_visible(False)
-    axes[0].set_yticks(yticks)
-    axes[0].set_yticklabels(labels, color=INK)
-    n_real = int(groups[0][3][0]["cfg"]["realisations"])
-    fig.suptitle("Recovered wind parameters against the truth, one dot per mock cluster", x=0.01, ha="left", fontsize=10.5, fontweight="bold")
-    fig.text(0.01, 0.0, f"Each dot is the mean over {n_real} noise realisations of one cluster (15 stars, 5% noise in Prot, a known; converged fits only).\n"
-                       "Shaded: within 2 s.d. Rows: where the true wind parameters lie for the emulator, and the emulator error put in the likelihood.",
-             fontsize=7.5, color=INK2, ha="left", va="bottom", linespacing=1.4)
-    fig.tight_layout(rect=(0, 0.06, 1, 0.965))
-    path = os.path.join(OUT, f"recovery{suffix}.png")
-    fig.savefig(path)
-    plt.close(fig)
-    return path
-
-
-def _samples(row, names, realisation=0):
-    with np.load(row["path"]) as z:
-        return {k: z[f"samples__{k}"][realisation].reshape(-1) for k in names}
-
-
-def fig_posterior_example(rows, suffix=""):
-    """One held-out b cluster that was fitted with a known (without and with the held-out error term) and with a free:
-    among those with the middle value of the true m, the one whose offset in c, with the error term, is the median."""
-    plt = _style()
-    get = lambda free, error: {r["cluster"]: r for r in rows if r["fit"] == "wind" and r["predictor"] == "emulator" and r["test"] == "held-out b"
-                               and r["free_a"] == free and r["error"] == error}
-    k_none, k_held, f_held = get(False, "none"), get(False, "heldout"), get(True, "heldout")
-    common = sorted(set(k_none) & set(k_held) & set(f_held))
-    if not common:
-        return None
-    common = [c for c in common if k_none[c]["conv"][0] and k_held[c]["conv"][0] and f_held[c]["conv"][0]]     # realisation 0 is the one drawn
-    if not common:
-        return None
-    m_mid = float(np.median(sorted({c[3] for c in common})))
-    common = [c for c in common if np.isclose(c[3], m_mid)] or common
-    zc = np.array([abs(np.mean(k_held[c]["par"]["c"]["z"])) for c in common])
-    cl = common[int(np.argsort(zc)[len(zc) // 2])]
-    cfg = k_held[cl]["cfg"]
-    a0, b0, m0 = cfg["a"], cfg["b"], cfg["m"]
-    c0 = 4 * m0 * b0 + a0 - 2 * m0 * a0
-
-    fig, axes = plt.subplots(1, 2, figsize=(7.4, 4.0))
-    ax = axes[0]
-    for row, color, name, zorder in ((k_held[cl], BLUE, "with held-out residuals", 2), (k_none[cl], ORANGE, "no error term", 3)):   # the narrower one on top
-        s = _samples(row, ("b", "m"))
-        ax.scatter(s["b"], s["m"], s=3, color=color, alpha=0.25, linewidths=0, zorder=zorder, rasterized=True)
-        ax.scatter([], [], s=14, color=color, label=name)
-    xl, yl = ax.get_xlim(), ax.get_ylim()
-    bb, mm = np.meshgrid(np.linspace(*xl, 200), np.linspace(*yl, 200))
-    ax.contour(bb, mm, 4 * mm * bb + a0 - 2 * mm * a0, levels=[c0], colors=[INK2], linewidths=0.9, zorder=1)
-    ax.plot([], [], color=INK2, lw=0.9, label="constant c through the truth")
-    ax.scatter([b0], [m0], marker="+", s=110, color=INK, linewidths=1.4, zorder=4, label="truth")
-    ax.set_xlim(xl)
-    ax.set_ylim(yl)
-    ax.set_xlabel("b")
-    ax.set_ylabel("m")
-    ax.set_title("a known: posterior of (b, m)", loc="left", fontweight="bold")
-    ax.grid(True)
-    ax.set_axisbelow(True)
-    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.2), ncol=2, fontsize=7.5, handletextpad=0.4, columnspacing=1.2)
-
-    ax = axes[1]
-    s = _samples(f_held[cl], ("a", "c"))
-    ax.scatter(s["a"], s["c"], s=3, color=BLUE, alpha=0.25, linewidths=0, zorder=2, rasterized=True)
-    ax.scatter([], [], s=14, color=BLUE, label="with held-out residuals")
-    ax.axhline(c0, color=INK2, lw=0.9, zorder=1, label="true c")
-    ax.scatter([a0], [c0], marker="+", s=110, color=INK, linewidths=1.4, zorder=4, label="truth", clip_on=False)
-    ax.set_xlim(1.0, 2.0)
-    half = max(1.15 * np.abs(s["c"] - c0).max(), 0.02 * c0)
-    ax.set_ylim(c0 - half, c0 + half)
-    ax.set_xlabel("a")
-    ax.set_ylabel("c = 4mb + a $-$ 2ma")
-    ax.set_title("a free: posterior of (a, c)", loc="left", fontweight="bold")
-    ax.grid(True)
-    ax.set_axisbelow(True)
-    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.2), ncol=2, fontsize=7.5, handletextpad=0.4, columnspacing=1.2)
-
-    fig.suptitle(f"Posterior of one mock cluster: truth a = {a0:g}, b = {b0:g}, m = {m0:g} (c = {c0:g}), {cfg['age']:g} Gyr",
-                 x=0.01, ha="left", fontsize=10.5, fontweight="bold")
-    fig.text(0.01, 0.0, f"Emulator trained without any track at b = {b0:g}. One noise realisation; 15 stars, 5% noise in Prot.\n"
-                       "Periods constrain c: b and m move along the line of constant c, and with a free a takes any value of its prior range.",
-             fontsize=7.5, color=INK2, ha="left", va="bottom",
-             linespacing=1.4)
-    fig.tight_layout(rect=(0, 0.08, 1, 0.95))
-    path = os.path.join(OUT, f"posterior_example{suffix}.png")
-    fig.savefig(path)
-    plt.close(fig)
-    return path
-
-
 def _groups(rows):
     """(test, predictor, error, runs) for the fits with a known, in the order of the rows of the figures."""
     out = []
@@ -200,24 +93,246 @@ def _groups(rows):
     return out
 
 
+def _fits_of(runs, p):
+    """The converged fits of `runs` for parameter p: 16%, 50% and 84% posterior quantiles (n_fits, 3) and the truths (n_fits,)."""
+    q, t = [], []
+    for r in runs:
+        if p in r["par"] and r["conv"].any():
+            q.append(r["par"][p]["q"][r["conv"]][:, 1:4])
+            t.append(np.full(int(r["conv"].sum()), r["par"][p]["truth"]))
+    return (np.concatenate(q), np.concatenate(t)) if q else (np.zeros((0, 3)), np.zeros(0))
+
+
+def _mass_fits(runs):
+    """The same for the mass of every star of the fits with free masses, from the kept draws: (n_fits * n_stars, 3) and the true masses."""
+    q, t = [], []
+    for r in runs:
+        with np.load(r["path"]) as z:
+            M = z["samples__M"]                                              # (kept realisations, chains, draws, stars)
+        for k in range(M.shape[0]):
+            if r["conv"][k]:
+                q.append(np.quantile(M[k].reshape(-1, M.shape[-1]), [0.16, 0.5, 0.84], axis=0).T)
+                t.append(np.array(r["meta"]["cluster"]["M"], float))
+    return (np.concatenate(q), np.concatenate(t)) if q else (np.zeros((0, 3)), np.zeros(0))
+
+
+def _strip(ax, x, q, color, dark, half, rng, logx=False):
+    """One group of fits drawn at x: a dot per fit at its posterior median, spread sideways over +-half, and a bar
+    from the mean 16% to the mean 84% quantile with a marker at the mean median."""
+    if not len(q):
+        return
+    j = rng.uniform(-half, half, len(q))
+    ax.scatter(x * 10.0 ** j if logx else x + j, q[:, 1], s=4.5, color=color, alpha=0.3, linewidths=0, zorder=3, rasterized=True)
+    lo, mid, hi = q.mean(0)
+    ax.plot([x, x], [lo, hi], color=dark, lw=2.2, solid_capstyle="butt", zorder=4)
+    ax.scatter([x], [mid], s=24, color=dark, edgecolors="white", linewidths=0.8, zorder=5)
+
+
+def _truth_tick(ax, x, y, half, logx=False):
+    ax.plot([x * 10.0 ** -half, x * 10.0 ** half] if logx else [x - half, x + half], [y, y], color=INK, lw=1.1, zorder=2, solid_capstyle="butt")
+
+
+def _strip_legend(fig, anchor, series, prior=True, ncol=1, loc="upper left"):
+    from matplotlib.lines import Line2D
+    from matplotlib.patches import Patch
+
+    handles = []
+    for name, color, dark in series:
+        handles.append(Line2D([], [], ls="none", marker="o", ms=3.2, color=color, alpha=0.6, label=f"one fit: posterior median{name}"))
+        handles.append(Line2D([], [], color=dark, lw=2.2, marker="o", ms=4.5, mec="white", mew=0.8, label=f"68% posterior interval,\nmean over the fits{name}"))
+    handles.append(Line2D([], [], color=INK, lw=1.1, label="true value"))
+    if prior:
+        handles.append(Patch(facecolor=BAND, edgecolor="#d5d5d5", label="central 68% of the prior"))
+    return fig.legend(handles=handles, loc=loc, bbox_to_anchor=anchor, fontsize=7.8, handlelength=1.6, ncol=ncol, columnspacing=1.6, labelspacing=0.55,
+                      borderaxespad=0.0)
+
+
+def fig_inputs_recovered(rows, suffix=""):
+    """Every fitted input of the emulator against its true value, for the released emulator and true wind parameters at
+    grid values. Top row: fits of the rotation periods alone. Bottom row: fits of Teff and periods with masses and age free."""
+    pick = lambda fit, free_a: [r for r in rows if r["fit"] == fit and r["free_a"] == free_a and r["predictor"] == "emulator"
+                                and r["test"] == "grid values" and r["error"] == "val"]
+    wind, free, joint = pick("wind", False), pick("wind", True), pick("joint", False)
+    if not wind:
+        return None
+    plt = _style()
+    rng = np.random.default_rng(0)
+    fig, axes = plt.subplots(2, 4, figsize=(10.0, 7.5))
+    uniform68 = lambda key: tuple(PRIOR[key][0] + f * (PRIOR[key][1] - PRIOR[key][0]) for f in (0.16, 0.84))
+
+    def panel(ax, title, q, t, xlim, half, note, ylim=None, mode="value", band=None, logx=False, ticks=None, unit="", ylabel="recovered value"):
+        """Fits with posterior quantiles q (n, 3) and true values t (n,). mode: recovered value, recovered - true ('difference')
+        or recovered / true ('ratio') on the y axis."""
+        if band:
+            ax.axhspan(*band, color=BAND, zorder=0, lw=0)
+        for v in np.unique(t):
+            qq = q[np.isclose(t, v)]
+            qq, y_true = (qq - v, 0.0) if mode == "difference" else (qq / v, 1.0) if mode == "ratio" else (qq, v)
+            _truth_tick(ax, v, y_true, 1.45 * half, logx)
+            _strip(ax, v, qq, BLUE, BLUE_DARK, half, rng, logx)
+        if logx:
+            ax.set_xscale("log")
+        ax.set_xlim(xlim)
+        ax.set_ylim(ylim or xlim)
+        if ticks is not None:
+            for axis in (ax.xaxis,) + (() if ylim else (ax.yaxis,)):
+                axis.set_ticks(ticks)
+                axis.set_ticklabels([f"{v:g}" for v in ticks])
+            ax.minorticks_off()
+        ax.grid(True)
+        ax.set_axisbelow(True)
+        ax.tick_params(axis="y", length=3)
+        ax.set_title(title, loc="left", fontweight="bold", fontsize=9.2, pad=30)
+        ax.set_xlabel(f"true value{unit}")
+        ax.set_ylabel(ylabel)
+        ax.text(0.0, 1.035, note, transform=ax.transAxes, ha="left", va="bottom", fontsize=7.4, color=INK2, linespacing=1.35)
+
+    half_width = lambda q: 0.5 * np.mean(q[:, 2] - q[:, 0])
+    b_ticks, m_ticks = [1, 2, 3, 4, 5], [0.1, 0.2, 0.3, 0.4, 0.5]
+    q, t = _fits_of(wind, "b")
+    panel(axes[0][0], "Input b", q, t, (0.3, 5.2), 0.2, f"68% interval: ±{half_width(q):.2f}\n{len(q)} fits", band=uniform68("b"), ticks=b_ticks)
+    q, t = _fits_of(wind, "m")
+    panel(axes[0][1], "Input m", q, t, (0.08, 0.52), 0.02, f"68% interval: ±{half_width(q):.3f}\n{len(q)} fits", band=uniform68("m"), ticks=m_ticks)
+    if free:
+        q, t = _fits_of(free, "a")
+        panel(axes[0][2], "Input a, when free as well", q, t, (0.85, 2.15), 0.12,
+              f"68% interval: ±{half_width(q):.2f}, as wide as the prior (±0.34)\n{len(q)} fits", band=uniform68("a"),
+              ticks=[1.0, 1.25, 1.5, 1.75, 2.0])
+    else:
+        axes[0][2].axis("off")
+    axes[0][3].axis("off")
+    if joint:
+        q, t = _mass_fits(joint)
+        panel(axes[1][0], "Input M, the stellar mass", q, t, (0.36, 1.14), 0.014,
+              f"68% interval: ±{half_width(q):.3f} {MSUN}\n{len(q) // 15} fits of 15 stars each", ylim=(-0.075, 0.075),
+              mode="difference", ticks=[0.4, 0.6, 0.8, 1.0], unit=f" ({MSUN})", ylabel=f"recovered − true ({MSUN})")
+        axes[1][0].set_yticks([-0.05, 0.0, 0.05])
+        axes[1][0].set_yticklabels(["−0.05", "0", "0.05"])
+        q, t = _fits_of(joint, "log_age")
+        sd = float(joint[0]["cfg"]["age_prior_sd"])
+        panel(axes[1][1], "Input age", 10.0 ** q, 10.0 ** t, (0.42, 3.6), 0.07,
+              f"68% interval: ±{0.5 * np.mean(q[:, 2] - q[:, 0]):.3f} dex,\nas wide as the prior (±{sd:g} dex); {len(q)} fits", ylim=(0.78, 1.28),
+              mode="ratio", band=(10.0 ** -sd, 10.0 ** sd), logx=True, ticks=[0.6, 2.5], unit=" (Gyr)", ylabel="recovered / true")
+        q, t = _fits_of(joint, "b")
+        panel(axes[1][2], "Input b", q, t, (0.3, 5.2), 0.2, f"68% interval: ±{half_width(q):.2f}\n{len(q)} fits", band=uniform68("b"), ticks=b_ticks)
+        q, t = _fits_of(joint, "m")
+        panel(axes[1][3], "Input m", q, t, (0.08, 0.52), 0.02, f"68% interval: ±{half_width(q):.3f}\n{len(q)} fits", band=uniform68("m"), ticks=m_ticks)
+    else:
+        for ax in axes[1]:
+            ax.axis("off")
+    fig.suptitle("From the observables back to the inputs of the emulator: recovered against true values", x=0.012, y=0.985, ha="left", fontsize=11, fontweight="bold")
+    fig.subplots_adjust(left=0.07, right=0.99, top=0.795, bottom=0.14, wspace=0.42, hspace=0.98)
+    heads = [("Observed: rotation periods of 15 stars (5% noise)", "Known inputs: masses, [Fe/H], age, and a except in the third panel.  Free inputs: b and m (and a in the third panel)."),
+             ("Observed: Teff (0.007 dex) and rotation periods (5%) of 15 stars",
+              f"Known inputs: [Fe/H] and a.  Free inputs: the 15 masses (uniform prior, 0.2 to 1.3 {MSUN}), the age (Gaussian prior on its logarithm), b and m.")]
+    for i, (bold, rest) in enumerate(heads):
+        y = axes[i][0].get_position().y1 + 0.71 / fig.get_figheight()
+        fig.text(0.012, y + 0.23 / fig.get_figheight(), bold, ha="left", va="bottom", fontsize=9.6, fontweight="bold", color=INK)
+        fig.text(0.012, y + 0.03 / fig.get_figheight(), rest, ha="left", va="bottom", fontsize=8.2, color=INK2)
+    box = axes[0][3].get_position()
+    _strip_legend(fig, (box.x0 - 0.035, box.y1), [("", BLUE, BLUE_DARK)])
+    n_real = int(wind[0]["cfg"]["realisations"])
+    fig.text(0.012, 0.012, f"Released emulator; mock clusters of 15 stars (0.40 to 1.10 {MSUN}, [Fe/H] = 0, 0.6 or 2.5 Gyr) with true wind parameters at grid values, "
+                           f"up to {n_real} noise realisations each;\nconverged fits only. The emulator error (validation residuals) is in the likelihood. "
+                           "[Fe/H] is an input too; it is 0 in every mock cluster and was not fitted.\n"
+                           "A short bar on the true value means the observables fix the input; a bar as long as the prior means they do not.",
+             fontsize=7.5, color=INK2, ha="left", va="bottom", linespacing=1.4)
+    path = os.path.join(OUT, f"inputs_recovered{suffix}.png")
+    fig.savefig(path)
+    plt.close(fig)
+    return path
+
+
+def fig_recovery(rows, suffix=""):
+    """b, m and the combination 4mb + a - 2ma recovered from the rotation periods (a known), by where the true wind
+    parameters lie for the emulator, without and with the emulator error in the likelihood."""
+    plt = _style()
+    tests = [("grid values", "True wind parameters at grid values of the released emulator", "val", "b"),
+             ("held-out b", "True b between the grid values: emulator trained without any track at the true b", "heldout", "b"),
+             ("held-out m", "True m between the grid values: emulator trained without any track at the true m", "heldout", "m")]
+    tests = [t for t in tests if _known(rows, test=t[0], predictor="emulator", error="none")]
+    if not tests:
+        return None
+    rng = np.random.default_rng(0)
+    fig, axes = plt.subplots(len(tests), 3, figsize=(10.0, 2.75 * len(tests) + 1.7), squeeze=False)
+    step = dict(b=1.0, m=0.1)
+    c_span = 0.0
+    for i, (test, head, with_error, dim) in enumerate(tests):
+        series = [("none", ORANGE, ORANGE_DARK, -0.21), (with_error, BLUE, BLUE_DARK, 0.21)]
+        for j, (p, group) in enumerate((("b", "b"), ("m", "m"), ("c", dim))):
+            ax = axes[i][j]
+            for error, color, dark, shift in series:
+                sel = _known(rows, test=test, predictor="emulator", error=error)
+                for v in sorted({r["cfg"][group] for r in sel}):
+                    q, t = _fits_of([r for r in sel if r["cfg"][group] == v], p)
+                    if p == "c":
+                        q = 100.0 * (q / t[:, None] - 1.0)
+                        c_span = max(c_span, np.abs(q.mean(0)).max(), np.quantile(np.abs(q[:, 1]), 0.99) if len(q) else 0.0)
+                    _strip(ax, v + shift * step[group], q, color, dark, 0.15 * step[group], rng)
+                    if color == BLUE:
+                        _truth_tick(ax, v, 0.0 if p == "c" else v, 0.44 * step[group])
+            lim = dict(b=(0.3, 5.2), m=(0.08, 0.52))
+            ax.set_xlim(lim[group])
+            ticks = dict(b=[1, 2, 3, 4, 5], m=[0.1, 0.2, 0.3, 0.4, 0.5])
+            ax.set_xticks(ticks[group])
+            ax.set_xlabel(f"true {group}")
+            if p != "c":
+                ax.set_ylim(lim[p])
+                ax.set_yticks(ticks[p])
+            ax.grid(True)
+            ax.set_axisbelow(True)
+            ax.tick_params(axis="y", length=3)
+            ax.set_ylabel({"b": "recovered b", "m": "recovered m", "c": f"recovered {COMBO},\nrelative to its true value (%)"}[p])
+            if i == 0:
+                ax.set_title({"b": "Input b", "m": "Input m", "c": f"{COMBO}  (not an input)"}[p], loc="left", fontweight="bold", fontsize=9.2)
+    span = float(np.ceil(1.15 * c_span))
+    for ax in axes[:, 2]:
+        ax.set_ylim(-span, span)
+    fig.suptitle("Wind parameters recovered from the rotation periods, at and between the grid values of the emulator", x=0.012, ha="left",
+                 fontsize=11, fontweight="bold")
+    fig.subplots_adjust(left=0.062, right=0.99, top=1 - 1.42 / fig.get_figheight(), bottom=1.2 / fig.get_figheight(), wspace=0.3, hspace=0.66)
+    for i, (test, head, with_error, dim) in enumerate(tests):
+        fig.text(0.012, axes[i][0].get_position().y1 + (0.36 if i == 0 else 0.12) / fig.get_figheight(), head, ha="left", va="bottom", fontsize=9.2, color=INK,
+                 fontweight="bold")
+    from matplotlib.lines import Line2D
+    handles = [Line2D([], [], color=ORANGE_DARK, lw=2.2, marker="o", ms=4.5, mec="white", mew=0.8, label="no emulator error in the likelihood"),
+               Line2D([], [], color=BLUE_DARK, lw=2.2, marker="o", ms=4.5, mec="white", mew=0.8,
+                      label="with the emulator error (validation residuals in the top row, held-out residuals below)"),
+               Line2D([], [], color=INK, lw=1.1, label="true value")]
+    fig.legend(handles=handles, loc="upper left", bbox_to_anchor=(0.012, 1 - 0.4 / fig.get_figheight()), ncol=3, fontsize=8, handlelength=1.6, columnspacing=1.8,
+               borderaxespad=0.0)
+    n_real = int(_known(rows, test=tests[0][0], predictor="emulator", error="none")[0]["cfg"]["realisations"])
+    fig.text(0.012, 0.012, "Observed: rotation periods of 15 stars (5% noise).  Known inputs: masses, [Fe/H], age and a.  Free inputs: b and m.\n"
+                           f"Small dots: posterior median of one fit (one mock cluster and one of {n_real} noise realisations; converged fits only). "
+                           "Bar with marker: the 68% posterior\ninterval, averaged over the fits of the group. "
+                           "Where the dots scatter further than the bar is long, the posteriors are too narrow for the error actually made.\n"
+                           "In the right column a group holds clusters with different true values of the combination, so each is shown relative to its own.",
+             fontsize=7.5, color=INK2, ha="left", va="bottom", linespacing=1.4)
+    path = os.path.join(OUT, f"recovery{suffix}.png")
+    fig.savefig(path)
+    plt.close(fig)
+    return path
+
+
 def fig_coverage(rows, suffix=""):
     plt = _style()
     groups = _groups(rows)
     if not groups:
         return None
-    fig, axes = plt.subplots(1, 2, figsize=(7.4, 0.3 * len(groups) + 1.9), sharey=True)
+    pars = (("b", "Input b"), ("m", "Input m"), ("c", f"{COMBO}  (not an input)"))
+    fig, axes = plt.subplots(1, 3, figsize=(10.0, 0.3 * len(groups) + 2.0), sharey=True)
     y, yticks, labels, last = 0.0, [], [], None
     for test, predictor, error, sel in groups:
         y -= 1.0 if test == last else 1.6
         last = test
         yticks.append(y)
         labels.append(f"{test}:  " + (ERROR_NAMES[error] if predictor == "emulator" else "interpolation, no network"))
-        for ax, p in zip(axes, ("c", "m")):
+        for ax, (p, _) in zip(axes, pars):
             v68, v95 = (100.0 * np.mean(np.concatenate([r["par"][p][k][r["conv"]] for r in sel])) for k in ("in68", "in95"))
             ax.plot([v68, v95], [y, y], color="#c9c9c9", lw=1.4, zorder=2, solid_capstyle="round")
             ax.scatter([v68], [y], s=34, marker="o", color=BLUE_LIGHT, edgecolors="white", linewidths=0.8, zorder=3)
             ax.scatter([v95], [y], s=30, marker="s", color=BLUE_DARK, edgecolors="white", linewidths=0.8, zorder=3)
-    for ax, p in zip(axes, ("c", "m")):
+    for ax, (p, title) in zip(axes, pars):
         for v in (68, 95):
             ax.axvline(v, color=INK2, lw=0.7, zorder=1)
             ax.text(v, -0.35, f"{v}", ha="center", va="bottom", fontsize=7.5, color=INK2)
@@ -226,7 +341,7 @@ def fig_coverage(rows, suffix=""):
         ax.set_xticks([0, 20, 40, 60, 80, 100])
         ax.grid(axis="x", zorder=0)
         ax.set_axisbelow(True)
-        ax.set_title(p, loc="left", fontweight="bold", pad=12)
+        ax.set_title(title, loc="left", fontweight="bold", pad=12)
         ax.set_xlabel("fits with the truth inside the interval (%)")
         ax.spines["left"].set_visible(False)
     axes[0].set_yticks(yticks)
@@ -234,63 +349,13 @@ def fig_coverage(rows, suffix=""):
     axes[1].scatter([], [], s=34, marker="o", color=BLUE_LIGHT, label="68% interval")
     axes[1].scatter([], [], s=30, marker="s", color=BLUE_DARK, label="95% interval")
     fig.legend(*axes[1].get_legend_handles_labels(), loc="upper right", bbox_to_anchor=(0.995, 0.985), ncol=2, fontsize=8, handletextpad=0.3, columnspacing=1.2)
-    fig.suptitle("How often the posterior intervals contain the true value", x=0.01, ha="left", fontsize=10.5, fontweight="bold")
-    fig.text(0.01, 0.0, "Share of the converged fits whose central 68% and 95% posterior intervals contain the truth; the vertical lines are 68 and 95.\n"
-                       "15 stars, 5% noise in Prot, a known. Rows as in recovery.png.", fontsize=7.5, color=INK2, ha="left", va="bottom", linespacing=1.4)
-    fig.tight_layout(rect=(0, 0.06, 1, 0.955))
+    fig.suptitle("How often the posterior intervals of the recovered inputs contain the true value", x=0.012, ha="left", fontsize=11, fontweight="bold")
+    fig.text(0.012, 0.0, "Observed: rotation periods of 15 stars (5% noise); known inputs: masses, [Fe/H], age and a; free inputs: b and m. Share of the converged fits whose central\n"
+                         "68% and 95% posterior intervals contain the truth; the vertical lines are 68 and 95. Rows: where the true wind parameters lie for the emulator "
+                         "(at its grid values, or\nbetween them because it was trained without the true b or m), and the emulator error put in the likelihood.",
+             fontsize=7.5, color=INK2, ha="left", va="bottom", linespacing=1.4)
+    fig.tight_layout(rect=(0, 0.085, 1, 0.955))
     path = os.path.join(OUT, f"coverage{suffix}.png")
-    fig.savefig(path)
-    plt.close(fig)
-    return path
-
-
-def fig_offset_width(rows, suffix=""):
-    plt = _style()
-    panels = [e for e in ("none", "heldout") if _known(rows, predictor="emulator", error=e)]
-    if not panels:
-        return None
-    fig, axes = plt.subplots(1, len(panels), figsize=(3.7 * len(panels), 3.9), sharex=True, sharey=True, squeeze=False)
-    look = {"grid values": (BLUE, "o"), "held-out b": (ORANGE, "s"), "held-out m": (AQUA, "^")}
-    lo, hi = 0.02, 20.0
-    line_labels = []
-    for ax, error in zip(axes[0], panels):
-        xx = np.array([lo, hi])
-        for k, name in ((1.0, "offset = width"), (2.0, "offset = 2 × width")):
-            ax.plot(xx, k * xx, color=INK2, lw=0.8, zorder=1)
-            line_labels.append((ax, ax.text(hi / k * 0.93, hi * 0.93, name, rotation_mode="anchor", ha="right", va="bottom" if k == 2 else "top",
-                                            fontsize=7, color=INK2)))
-        for test in TESTS:
-            sel = [r for r in _known(rows, test=test, predictor="emulator", error=error) if r["conv"].any()]
-            if not sel:
-                continue
-            width = np.array([100.0 * np.median(r["par"]["c"]["sd"][r["conv"]]) / r["par"]["c"]["truth"] for r in sel])
-            offset = np.array([100.0 * abs(np.mean(r["par"]["c"]["offset"][r["conv"]])) / r["par"]["c"]["truth"] for r in sel])
-            color, marker = look[test]
-            ax.scatter(width, np.maximum(offset, lo * 1.15), s=22, marker=marker, color=color, alpha=0.85, edgecolors="white", linewidths=0.5, zorder=3, label=test)
-        ax.set_xscale("log")
-        ax.set_yscale("log")
-        ax.set_xlim(0.2, hi)
-        ax.set_ylim(lo, hi)
-        ax.grid(True, which="major")
-        ax.set_axisbelow(True)
-        ax.set_title(ERROR_NAMES[error], loc="left", fontweight="bold")
-        ax.set_xlabel("posterior width of c (% of the truth)")
-    axes[0][0].set_ylabel("|posterior median − truth| of c (%)")
-    for ax in axes[0]:
-        ax.set_xticks([0.2, 0.5, 1, 2, 5, 10, 20])
-        ax.set_xticklabels(["0.2", "0.5", "1", "2", "5", "10", "20"])
-        ax.set_yticks([0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20])
-        ax.set_yticklabels(["0.02", "0.05", "0.1", "0.2", "0.5", "1", "2", "5", "10", "20"])
-        ax.minorticks_off()
-    fig.legend(*axes[0][0].get_legend_handles_labels(), loc="upper right", bbox_to_anchor=(0.995, 0.985), ncol=3, fontsize=8, handletextpad=0.2, columnspacing=1.0)
-    fig.suptitle("Offset of c against its posterior width", x=0.01, ha="left", fontsize=10.5, fontweight="bold")
-    fig.text(0.01, 0.0, "One point per mock cluster (mean over its converged noise realisations; b and m free, a known). A cluster above the upper line\n"
-                       "is on average more than two posterior standard deviations from the truth.", fontsize=7.5, color=INK2, ha="left", va="bottom", linespacing=1.4)
-    fig.tight_layout(rect=(0, 0.07, 1, 0.93))
-    for ax, text in line_labels:                                             # turn the labels along the lines as drawn
-        (x0, y0), (x1, y1) = ax.transData.transform([(1.0, 1.0), (10.0, 10.0)])
-        text.set_rotation(np.degrees(np.arctan2(y1 - y0, x1 - x0)))
-    path = os.path.join(OUT, f"offset_vs_width{suffix}.png")
     fig.savefig(path)
     plt.close(fig)
     return path
@@ -315,9 +380,9 @@ def fig_cluster_periods(rows, suffix="", truth=(1.0, 2.0, 0.3, 0.0, 0.6)):
             obs = z["Y"][0]
         ax = axes[0][j]
         ax.plot(M, 10.0 ** rot, color=INK2, lw=1.6, zorder=2, label="Rotevol")
-        ax.plot(M, 10.0 ** emu, color=BLUE, lw=1.3, marker="o", ms=3.2, zorder=3, label="emulator at the true parameters")
-        ax.errorbar(M, 10.0 ** obs, yerr=[10.0 ** obs * (1 - 10.0 ** -SIGMA_OBS), 10.0 ** obs * (10.0 ** SIGMA_OBS - 1)], fmt="none", ecolor=ORANGE, elinewidth=1.0, zorder=4)
-        ax.scatter(M, 10.0 ** obs, s=13, marker="D", color=ORANGE, edgecolors="white", linewidths=0.4, zorder=5, label="mock observations (5% noise)")
+        ax.plot(M, 10.0 ** emu, color=BLUE, lw=1.3, marker="o", ms=3.2, zorder=3, label="emulator at the true inputs")
+        ax.errorbar(M, 10.0 ** obs, yerr=[10.0 ** obs * (1 - 10.0 ** -SIGMA_OBS), 10.0 ** obs * (10.0 ** SIGMA_OBS - 1)], fmt="o", ms=3.0, color=INK, ecolor=INK,
+                    elinewidth=0.8, mec="white", mew=0.4, zorder=5, label="mock observations, with their noise")
         ax.set_yscale("log")
         ax.set_title(title, loc="left", fontweight="bold", fontsize=8.8)
         ax.grid(True, which="major")
@@ -342,10 +407,11 @@ def fig_cluster_periods(rows, suffix="", truth=(1.0, 2.0, 0.3, 0.0, 0.6)):
     axes[0][0].minorticks_off()
     fig.legend(*axes[0][0].get_legend_handles_labels(), loc="upper center", bbox_to_anchor=(0.5, 0.925), ncol=3, fontsize=7.8, handletextpad=0.4, columnspacing=1.2)
     a, b, m, feh, age = truth
-    fig.suptitle(f"Periods of one mock cluster: a = {a:g}, b = {b:g}, m = {m:g}, {age:g} Gyr", x=0.01, ha="left", fontsize=10.5, fontweight="bold")
-    fig.text(0.01, 0.0, "15 stars at grid masses. Lower panels: error of the emulator at the true wind parameters; shaded: the 5% noise of the mock observations.",
-             fontsize=7.5, color=INK2, ha="left", va="bottom")
-    fig.subplots_adjust(left=0.12, right=0.985, top=0.83, bottom=0.14, wspace=0.06)
+    fig.suptitle("The other direction, from the inputs to the observable: periods of one mock cluster", x=0.01, ha="left", fontsize=10.5, fontweight="bold")
+    fig.text(0.01, 0.0, f"Mock cluster with a = {a:g}, b = {b:g}, m = {m:g}, [Fe/H] = {feh:g} at {age:g} Gyr: 15 stars at grid masses.\n"
+                        "Lower panels: error of the emulator at the true inputs; shaded: the 5% noise of the mock observations.", fontsize=7.5, color=INK2,
+             ha="left", va="bottom", linespacing=1.4)
+    fig.subplots_adjust(left=0.12, right=0.985, top=0.83, bottom=0.16, wspace=0.06)
     path = os.path.join(OUT, f"cluster_periods{suffix}.png")
     fig.savefig(path)
     plt.close(fig)
@@ -478,68 +544,6 @@ def fig_gradient_check(suffix="", split="random"):
     return path
 
 
-def fig_joint_example(rows, suffix="", truth=(1.0, 2.0, 0.3, 0.0, 0.6)):
-    """One fit with masses and age free, with the released emulator: the cluster of `truth` when it was run."""
-    joint = [r for r in rows if r["fit"] == "joint" and r["test"] == "grid values" and not r["free_a"]]
-    if not joint:
-        return None
-    hit = [r for r in joint if np.allclose([r["cfg"][k] for k in ("a", "b", "m", "feh", "age")], truth)] or joint
-    r = hit[0]
-    with np.load(r["path"]) as z:
-        kept = z["samples__b"].shape[0]
-        k = next((i for i in range(kept) if r["conv"][i]), None)
-        if k is None:
-            return None
-        smp = {name: z[f"samples__{name}"][k] for name in ("b", "m", "c", "log_age", "M")}
-    plt = _style()
-    cfg, cl = r["cfg"], r["meta"]["cluster"]
-    a0, b0, m0, age0 = cfg["a"], cfg["b"], cfg["m"], cfg["age"]
-    c0 = 4 * m0 * b0 + a0 - 2 * m0 * a0
-    fig, axes = plt.subplots(1, 3, figsize=(7.4, 3.5))
-    ax = axes[0]
-    M_true, M = np.array(cl["M"]), smp["M"].reshape(-1, len(cl["M"]))
-    ax.axhline(0, color=INK2, lw=0.8, zorder=1)
-    ax.errorbar(M_true, M.mean(0) - M_true, yerr=M.std(0), fmt="o", ms=3.5, color=BLUE, ecolor=BLUE, elinewidth=1.0, zorder=3)
-    ax.set_xlabel(r"true mass (M$_\odot$)")
-    ax.set_ylabel(r"posterior mass − true mass (M$_\odot$)")
-    ax.set_title("Masses", loc="left", fontweight="bold", fontsize=8.8)
-    ax.grid(True)
-    ax.set_axisbelow(True)
-    ax = axes[1]
-    la, c = smp["log_age"].ravel(), smp["c"].ravel()
-    ax.axvspan(np.log10(age0) - cfg["age_prior_sd"], np.log10(age0) + cfg["age_prior_sd"], color=BAND, zorder=0)
-    ax.scatter(la, c, s=3, color=BLUE, alpha=0.25, linewidths=0, zorder=2, rasterized=True)
-    ax.scatter([np.log10(age0)], [c0], marker="+", s=110, color=INK, linewidths=1.4, zorder=4)
-    ax.text(0.03, 0.97, "shaded: age prior ± 1 s.d.", transform=ax.transAxes, ha="left", va="top", fontsize=7, color=INK2)
-    ax.set_xlabel("log age (Gyr)")
-    ax.set_ylabel("c")
-    ax.set_title("Age and c", loc="left", fontweight="bold", fontsize=8.8)
-    ax.grid(True)
-    ax.set_axisbelow(True)
-    ax = axes[2]
-    ax.scatter(smp["b"].ravel(), smp["m"].ravel(), s=3, color=BLUE, alpha=0.25, linewidths=0, zorder=2, rasterized=True)
-    xl, yl = ax.get_xlim(), ax.get_ylim()
-    bb, mm = np.meshgrid(np.linspace(*xl, 200), np.linspace(*yl, 200))
-    ax.contour(bb, mm, 4 * mm * bb + a0 - 2 * mm * a0, levels=[c0], colors=[INK2], linewidths=0.9, zorder=1)
-    ax.scatter([b0], [m0], marker="+", s=110, color=INK, linewidths=1.4, zorder=4)
-    ax.text(0.97, 0.97, "line: constant c\nthrough the truth", transform=ax.transAxes, ha="right", va="top", fontsize=7, color=INK2, linespacing=1.3)
-    ax.set_xlim(xl)
-    ax.set_ylim(yl)
-    ax.set_xlabel("b")
-    ax.set_ylabel("m")
-    ax.set_title("b and m", loc="left", fontweight="bold", fontsize=8.8)
-    ax.grid(True)
-    ax.set_axisbelow(True)
-    fig.suptitle(f"One fit with masses and age free: truth a = {a0:g}, b = {b0:g}, m = {m0:g} (c = {c0:g}), {age0:g} Gyr", x=0.01, ha="left", fontsize=10.5, fontweight="bold")
-    fig.text(0.01, 0.0, "Released emulator, one noise realisation: 15 stars with Teff (0.007 dex) and Prot (5%). Free: b, m, the 15 masses and the age.\n"
-                       "Crosses: the truth. Points: posterior draws; bars on the masses: posterior mean ± 1 s.d.", fontsize=7.5, color=INK2, ha="left", va="bottom", linespacing=1.4)
-    fig.tight_layout(rect=(0, 0.09, 1, 0.94))
-    path = os.path.join(OUT, f"joint_example{suffix}.png")
-    fig.savefig(path)
-    plt.close(fig)
-    return path
-
-
 def _mass_levels(H, fractions=(0.68, 0.95)):
     """Heights of the 2-D histogram H above which the given fractions of its mass lie."""
     v = np.sort(H.ravel())[::-1]
@@ -552,106 +556,310 @@ def _number(x, err):
     return f"{x:.{d}f}"
 
 
-def _corner(sets, params, truth, title, caption, path, bins=30, smooth=1.1):
-    """Corner plot. sets: [(name, colour, {key: draws})]; params: [(key, axis label, short name)]; truth: {key: value}."""
+def _interval(v):
+    lo, med, hi = np.quantile(v, [0.16, 0.5, 0.84])
+    err = max(min(hi - med, med - lo), 1e-12)
+    return f"{_number(med, err)} (+{_number(hi - med, err)} −{_number(med - lo, err)})"
+
+
+_CONTEXT = {}
+
+
+def _context():
+    """Dataset, Rotevol table and emulators (mock_inference_v2.Context), on the CPU."""
+    if "ctx" not in _CONTEXT:
+        if "jax" not in sys.modules:                                         # never take a GPU for a figure
+            os.environ["JAX_PLATFORMS"] = "cpu"
+            os.environ["CUDA_VISIBLE_DEVICES"] = ""
+        import mock_inference_v2 as mi
+        _CONTEXT["ctx"] = mi.Context(os.path.join(HERE, ".cache_v2", "master_Prot0.npy"))
+    return _CONTEXT["ctx"]
+
+
+def _load_fit(r, k, n_pred=400):
+    """Realisation k of run r: the posterior draws {name: (draws, ...)}, the observations, Rotevol at the true inputs and
+    the emulator at `n_pred` of the draws. Observations, Rotevol and predictions are (..., stars, q) with q = log Prot,
+    and log Teff as well when the fit used it."""
+    import jax
+    import jax.numpy as jnp
+    import mock_inference_v2 as mi
+
+    ctx = _context()
+    cfg, cl = r["cfg"], dict(r["meta"]["cluster"])
+    cl["M"] = np.array(cl["M"], float)
+    with np.load(r["path"]) as z:
+        d = {name[len("samples__"):]: z[name][k] for name in z.files if name.startswith("samples__")}
+        obs = np.array(z["Y"][k], float)
+    d = {name: v.reshape(-1, *v.shape[2:]).astype(float) for name, v in d.items()}
+    emu = ctx.emulator(cfg["model_split"])
+    if any(not np.allclose(emu.wind_box[key], PRIOR[key]) for key in ("a", "b", "m")) or not np.allclose(emu.mass_range, PRIOR["M"]):
+        raise ValueError("the prior ranges written in the figures (PRIOR) are not those of this emulator")
+    sel = np.unique(np.linspace(0, len(d["b"]) - 1, min(n_pred, len(d["b"]))).astype(int))
+    f32 = lambda x: jnp.asarray(x, jnp.float32)
+    a = d["a"][sel] if "a" in d else np.full(len(sel), cl["a"])
+    if cfg["fit"] == "wind":
+        mu_fn, data = mi.emulator_prot(emu, cl)
+        pred = np.asarray(jax.jit(jax.vmap(lambda a, b, m: mu_fn(a, b, m, data)))(f32(a), f32(d["b"][sel]), f32(d["m"][sel])), float)[..., None]
+        rot, obs = np.array(r["meta"]["truth_logProt"], float)[:, None], obs[:, None]
+    else:
+        one = lambda M, a, b, m, la: jax.vmap(lambda Mi: emu.predict(Mi, cl["feh"], a, b, m, 10.0 ** la)[:2])(M)
+        pred = np.asarray(jax.jit(jax.vmap(one))(f32(d["M"][sel]), f32(a), f32(d["b"][sel]), f32(d["m"][sel]), f32(d["log_age"][sel])), float)[..., ::-1]
+        rot = mi.make_cluster(ctx.ds, ctx.rot, cl["a"], cl["b"], cl["m"], cl["feh"], cl["age"])["truth"][:, [1, 0]]
+        obs = obs[:, ::-1]                                                   # saved as (log Teff, log Prot)
+        d["age"] = 10.0 ** d["log_age"]
+    return dict(draws=d, obs=obs, pred=pred, rot=rot, cluster=cl, cfg=cfg, run=r)
+
+
+def _input_rows(fits):
+    """The table of the six inputs of the emulator for a figure of single fits: (input, what the fit did with it, true
+    value, result per fit, kind) with kind 'free', 'known' or 'derived' (the combination of a, b and m, last row)."""
+    cl, cfg = fits[0]["cluster"], fits[0]["cfg"]
+    free = fits[0]["draws"]
+    blank = [""] * len(fits)
+    result = lambda key, unit="": [_interval(f["draws"][key]) + unit for f in fits]
+    uniform = lambda key, unit="": f"free: uniform prior, {PRIOR[key][0]:g} to {PRIOR[key][1]:g}{unit}"
+    span = f"{cl['M'].min():.2f} to {cl['M'].max():.2f} {MSUN}"
+    rows = []
+    if "M" in free:
+        cells = []
+        for f in fits:
+            q = np.quantile(f["draws"]["M"], [0.16, 0.5, 0.84], axis=0)
+            cells.append(f"median offset {np.median(np.abs(q[1] - cl['M'])):.3f} {MSUN}; 68% interval ±{np.median(0.5 * (q[2] - q[0])):.3f} {MSUN}")
+        rows.append(("mass of each star", "free, one per star: " + uniform("M", f" {MSUN}")[6:], span, cells, "free"))
+    else:
+        rows.append(("mass of each star", "known", span, blank, "known"))
+    rows.append(("[Fe/H]", "known", f"{cl['feh']:g}", blank, "known"))
+    for key in ("a", "b", "m"):
+        rows.append((key, uniform(key), f"{cl[key]:g}", result(key), "free") if key in free else (key, "known", f"{cl[key]:g}", blank, "known"))
+    if "age" in free:
+        rows.append(("age", f"free: Gaussian prior, {cfg['age_prior_sd']:g} dex in log age", f"{cl['age']:g} Gyr", result("age", " Gyr"), "free"))
+    else:
+        rows.append(("age", "known", f"{cl['age']:g} Gyr", blank, "known"))
+    rows.append((COMBO, "not an input; a and b enter Prot only through it", f"{cl['c']:g}", result("c"), "derived"))
+    return rows
+
+
+def _fit_figure(fits, params, path, title, observed, inferred, caption, bins=30, smooth=1.1):
+    """A figure of one or two fits of the same mock observations.
+
+    Left: what was observed, with Rotevol at the true inputs and the emulator at the posterior draws of each fit.
+    Right: the posterior of the free inputs (68% and 95% contours), and the masses when they were free.
+    Below: the six inputs of the emulator, with what was known, what was free, the truth and the result.
+    fits: [dict(name, color, **_load_fit(...))]; params: [(key, axis label)] of the corner."""
     plt = _style()
+    import textwrap
     from matplotlib.colors import to_rgba
     from matplotlib.lines import Line2D
-    from matplotlib.patches import Patch
+    from matplotlib.patches import FancyArrowPatch, Patch, Rectangle
     from matplotlib.ticker import MaxNLocator
     from scipy.ndimage import gaussian_filter
 
-    import textwrap
-
+    f0 = fits[0]
+    cl, cfg = f0["cluster"], f0["cfg"]
+    joint = f0["obs"].shape[1] == 2
     n = len(params)
-    cell = 1.75 if n <= 4 else 1.42
-    width = cell * n + 1.0
-    title = "\n".join(textwrap.wrap(title, int(10.0 * width)))
-    caption = "\n".join(line for part in caption.split("\n") for line in textwrap.wrap(part, int(17.0 * width)))
-    top, bottom = 0.22 + 0.2 * (title.count("\n") + 1), 0.98 + 0.14 * (caption.count("\n") + 1)       # inches
-    height = cell * n + top + bottom
-    fig, axes = plt.subplots(n, n, figsize=(width, height), squeeze=False)
+    cell, gap = (1.85, 0.09) if n == 2 else (1.52, 0.08)
+    Hc = n * cell + (n - 1) * gap                                            # the corner is a square of this side, in inches
+    XL, LW = 0.80, 3.3                                                       # left block: left edge and width of its panels
+    XA = XL + LW + 0.14                                                      # the arrow starts here
+    XC = XA + 0.86 + 0.70                                                    # left edge of the corner
+    W = XC + Hc + 0.16
+    table = _input_rows(fits)
+    title = "\n".join(textwrap.wrap(title, int(10.2 * W)))
+    caption = "\n".join(line for part in caption.split("\n") for line in textwrap.wrap(part, int(17.5 * W)))
+    y_head = 0.14 + 0.21 * (title.count("\n") + 1) + 0.2                     # inches from the top
+    y_block = y_head + 0.42 + 0.22 + 0.165 * (2 + len(fits))               # room for the legend of the left panels
+    y_table = y_block + Hc + 0.74
+    y_caption = y_table + 0.3 + 0.2 * len(table) + 0.2 + (0.19 if len(fits) > 1 else 0.0)
+    H = y_caption + 0.148 * (caption.count("\n") + 1) + 0.08
+    fig = plt.figure(figsize=(W, H))
+    box = lambda x, y, w, h: [x / W, 1 - (y + h) / H, w / W, h / H]          # x from the left, y from the top, inches
+    fx, fy = (lambda x: x / W), (lambda y: 1 - y / H)
+
+    fig.text(fx(0.14), fy(0.12), title, ha="left", va="top", fontsize=11, fontweight="bold", linespacing=1.3)
+    for x, (bold, rest) in ((0.14, observed), (XC - 0.62, inferred)):
+        fig.text(fx(x), fy(y_head), bold, ha="left", va="top", fontsize=9.8, fontweight="bold", color=INK)
+        fig.text(fx(x), fy(y_head + 0.21), rest, ha="left", va="top", fontsize=8.0, color=INK2)
+
+    # ---- left: the observables --------------------------------------------------------------------------------------
+    n_res = 2 if joint else 1
+    h_res = 0.92 if joint else 1.05
+    h_main = Hc - n_res * (h_res + 0.13)
+    ax = fig.add_axes(box(XL, y_block, LW, h_main))
+    res = [fig.add_axes(box(XL, y_block + h_main + 0.13 + i * (h_res + 0.13), LW, h_res)) for i in range(n_res)]
+    M, rot, obs = cl["M"], f0["rot"], f0["obs"]
+    x_star = 10.0 ** rot[:, 1] if joint else M                               # where a star sits in the lower panels
+    x_obs = 10.0 ** obs[:, 1] if joint else M
+    pct = lambda dex: 100.0 * (10.0 ** np.asarray(dex) - 1.0)
+    ax.plot(x_star, 10.0 ** rot[:, 0], color=INK2, lw=1.1, zorder=2)
+    for f in fits:
+        q = np.quantile(f["pred"], [0.16, 0.5, 0.84], axis=0)                # (3, stars, quantities)
+        x = 10.0 ** q[1][:, 1] if joint else M
+        ax.fill_between(x, 10.0 ** q[0][:, 0], 10.0 ** q[2][:, 0], color=f["color"], alpha=0.25, lw=0, zorder=3)
+        ax.plot(x, 10.0 ** q[1][:, 0], color=f["color"], lw=1.3, zorder=4)
+        for i, a_res in enumerate(res):
+            a_res.fill_between(x_star, pct(q[0][:, i] - rot[:, i]), pct(q[2][:, i] - rot[:, i]), color=f["color"], alpha=0.25, lw=0, zorder=3)
+            a_res.plot(x_star, pct(q[1][:, i] - rot[:, i]), color=f["color"], lw=1.3, zorder=4)
+    sig = (SIGMA_OBS, SIGMA_TEFF)
+    bars = lambda v, s: [v * (1 - 10.0 ** -s), v * (10.0 ** s - 1)]
+    ax.errorbar(x_obs, 10.0 ** obs[:, 0], yerr=bars(10.0 ** obs[:, 0], sig[0]), xerr=bars(x_obs, sig[1]) if joint else None, fmt="o", ms=3.0, color=INK,
+                ecolor=INK, elinewidth=0.8, mec="white", mew=0.4, zorder=5)
+    ax.set_yscale("log")
+    inside = lambda values: [t for t in values if ax.get_ylim()[0] <= t <= ax.get_ylim()[1]]
+    ticks = inside((0.2, 0.3, 0.5, 1, 2, 3, 5, 10, 20, 30, 50, 100))
+    ticks = ticks if len(ticks) <= 6 else inside((0.2, 0.5, 1, 2, 5, 10, 20, 50, 100))
+    ax.set_yticks(ticks)
+    ax.set_yticklabels([f"{t:g}" for t in ticks])
+    ax.minorticks_off()
+    ax.set_ylabel("rotation period (d)")
+    ax.set_xticklabels([])
+    for i, a_res in enumerate(res):
+        a_res.axhline(0, color=INK2, lw=1.1, zorder=2)
+        a_res.errorbar(x_star, pct(obs[:, i] - rot[:, i]), yerr=pct(sig[i]), fmt="o", ms=3.0, color=INK, ecolor=INK, elinewidth=0.8, mec="white", mew=0.4, zorder=5)
+        a_res.set_ylabel(("Prot", "Teff")[i] + " relative to\nRotevol (%)")
+        top = max(np.abs(a_res.get_ylim()).max(), 2.6 * pct(sig[i]))
+        a_res.set_ylim(-top, top)
+        a_res.yaxis.set_major_locator(MaxNLocator(4, symmetric=True))
+        if i < n_res - 1:
+            a_res.set_xticklabels([])
+    for a_all in [ax] + res:
+        a_all.grid(True)
+        a_all.set_axisbelow(True)
+        a_all.tick_params(axis="y", length=3)
+        if joint:
+            a_all.set_xlim(max(x_star.max(), x_obs.max()) * 1.03, min(x_star.min(), x_obs.min()) * 0.97)     # cool stars on the right
+        else:
+            a_all.set_xlim(M.min() - 0.035, M.max() + 0.035)
+    res[-1].set_xlabel("effective temperature (K)" if joint else f"mass ({MSUN}), a known input in this fit")
+    handles = [Line2D([], [], ls="none", marker="o", ms=3.5, color=INK, label="mock observations, with their noise"),
+               Line2D([], [], color=INK2, lw=1.1, label="Rotevol at the true inputs")]
+    for f in fits:
+        handles.append(Line2D([], [], color=f["color"], lw=1.3, label="emulator at the posterior draws" + (f": {f['name']}" if len(fits) > 1 else "")))
+    fig.legend(handles=handles, loc="lower left", bbox_to_anchor=(fx(XL - 0.08), fy(y_block - 0.08)), ncol=1, fontsize=7.6, handlelength=1.5,
+               labelspacing=0.32, borderaxespad=0.0)
+
+    # ---- the arrow ---------------------------------------------------------------------------------------------------
+    y_arrow = y_block + 0.5 * h_main
+    fig.add_artist(FancyArrowPatch((fx(XA), fy(y_arrow)), (fx(XA + 0.86), fy(y_arrow)), transform=fig.transFigure, arrowstyle="-|>", mutation_scale=16,
+                                   color=INK2, lw=1.4))
+    fig.text(fx(XA + 0.4), fy(y_arrow - 0.12), "NUTS, with\nthe emulator\nas the model", ha="center", va="bottom", fontsize=7.6, color=INK2, linespacing=1.3)
+
+    # ---- right: the posterior of the free inputs ------------------------------------------------------------------------
+    truth = dict(a=cl["a"], b=cl["b"], m=cl["m"], age=cl["age"])
+    uniform = lambda lo, hi: (lambda x: np.where((x >= lo) & (x <= hi), 1.0 / (hi - lo), 0.0))
+    prior = {key: uniform(*PRIOR[key]) for key in ("a", "b", "m")}
+    sd = float(cfg["age_prior_sd"])
+    prior["age"] = lambda x: np.exp(-0.5 * ((np.log10(x) - np.log10(cl["age"])) / sd) ** 2) / (np.sqrt(2 * np.pi) * sd * x * np.log(10.0))
     lim = {}
-    for key, _, _ in params:
-        v = np.concatenate([d[key] for _, _, d in sets])
+    for key, _ in params:
+        v = np.concatenate([f["draws"][key] for f in fits])
         lo, hi = np.quantile(v, [0.001, 0.999])
-        if key in truth:
-            lo, hi = min(lo, truth[key]), max(hi, truth[key])
+        lo, hi = min(lo, truth[key]), max(hi, truth[key])
         lim[key] = (lo - 0.08 * (hi - lo), hi + 0.08 * (hi - lo))
-    for i, (ky, label_y, _) in enumerate(params):
-        for j, (kx, label_x, _) in enumerate(params):
-            ax = axes[i][j]
+        if key == "a":                                                       # the whole prior range, so that a flat posterior is seen to be flat
+            lim[key] = (PRIOR["a"][0] - 0.06, PRIOR["a"][1] + 0.06)
+    guide = "a" not in f0["draws"]                                           # the line of constant 4mb + a - 2ma through the truth, when a is known
+    for i, (ky, label_y) in enumerate(params):
+        for j, (kx, label_x) in enumerate(params):
             if j > i:
-                ax.axis("off")
                 continue
+            a_c = fig.add_axes(box(XC + j * (cell + gap), y_block + i * (cell + gap), cell, cell))
             if i == j:
-                for _, color, d in sets:
-                    h, e = np.histogram(d[kx], bins=bins, range=lim[kx], density=True)
-                    ax.stairs(h, e, color=color, lw=1.2, zorder=3)
-                    ax.stairs(h, e, color=color, fill=True, alpha=0.14, lw=0, zorder=2)
-                if kx in truth:
-                    ax.axvline(truth[kx], color=INK, lw=0.9, zorder=4)
-                ax.set_yticks([])
-                ax.spines["left"].set_visible(False)
-                ax.set_ylim(bottom=0)
+                for f in fits:
+                    h, e = np.histogram(f["draws"][kx], bins=bins, range=lim[kx], density=True)
+                    a_c.stairs(h, e, color=f["color"], lw=1.2, zorder=3)
+                    a_c.stairs(h, e, color=f["color"], fill=True, alpha=0.14, lw=0, zorder=2)
+                xx = np.linspace(*lim[kx], 400)
+                a_c.plot(xx, prior[kx](xx), color=PRIOR_GREY, lw=1.0, ls=(0, (1.2, 1.6)), zorder=1)
+                a_c.axvline(truth[kx], color=INK, lw=0.9, zorder=4)
+                a_c.set_yticks([])
+                a_c.spines["left"].set_visible(False)
+                a_c.set_ylim(bottom=0)
             else:
-                for _, color, d in sets:
-                    H, xe, ye = np.histogram2d(d[kx], d[ky], bins=bins, range=[lim[kx], lim[ky]])
-                    H = gaussian_filter(H, smooth)
-                    l68, l95 = _mass_levels(H)
+                for f in fits:
+                    Hh, xe, ye = np.histogram2d(f["draws"][kx], f["draws"][ky], bins=bins, range=[lim[kx], lim[ky]])
+                    Hh = gaussian_filter(Hh, smooth)
+                    l68, l95 = _mass_levels(Hh)
                     xc, yc = 0.5 * (xe[1:] + xe[:-1]), 0.5 * (ye[1:] + ye[:-1])
-                    if l95 < l68 < H.max():
-                        ax.contourf(xc, yc, H.T, levels=[l95, l68, H.max() * 1.001], colors=[to_rgba(color, 0.13), to_rgba(color, 0.32)], zorder=2)
-                        ax.contour(xc, yc, H.T, levels=[l95, l68], colors=[color], linewidths=[0.8, 1.3], zorder=3)
-                if kx in truth and ky in truth:
-                    ax.axvline(truth[kx], color=INK, lw=0.7, zorder=4)
-                    ax.axhline(truth[ky], color=INK, lw=0.7, zorder=4)
-                    ax.scatter([truth[kx]], [truth[ky]], s=14, marker="s", color=INK, zorder=5)
-                ax.set_ylim(lim[ky])
-                ax.yaxis.set_major_locator(MaxNLocator(3, prune="both"))
-                ax.tick_params(axis="y", length=3)
-            ax.set_xlim(lim[kx])
-            ax.xaxis.set_major_locator(MaxNLocator(3, prune="both"))
-            ax.tick_params(labelsize=7.5)
+                    if l95 < l68 < Hh.max():
+                        a_c.contourf(xc, yc, Hh.T, levels=[l95, l68, Hh.max() * 1.001], colors=[to_rgba(f["color"], 0.13), to_rgba(f["color"], 0.32)], zorder=2)
+                        a_c.contour(xc, yc, Hh.T, levels=[l95, l68], colors=[f["color"]], linewidths=[0.8, 1.3], zorder=3)
+                if guide and (kx, ky) == ("b", "m"):
+                    bb, mm = np.meshgrid(np.linspace(*lim["b"], 200), np.linspace(*lim["m"], 200))
+                    a_c.contour(bb, mm, 4 * mm * bb + cl["a"] - 2 * mm * cl["a"], levels=[cl["c"]], colors=[INK2], linewidths=0.9, linestyles=[(0, (4, 2))], zorder=1)
+                a_c.axvline(truth[kx], color=INK, lw=0.7, zorder=4)
+                a_c.axhline(truth[ky], color=INK, lw=0.7, zorder=4)
+                a_c.scatter([truth[kx]], [truth[ky]], s=14, marker="s", color=INK, zorder=5)
+                a_c.set_ylim(lim[ky])
+                a_c.yaxis.set_major_locator(MaxNLocator(3, prune="both"))
+                a_c.tick_params(axis="y", length=3)
+            a_c.set_xlim(lim[kx])
+            a_c.xaxis.set_major_locator(MaxNLocator(3, prune="both"))
+            a_c.tick_params(labelsize=7.5)
             if i == n - 1:
-                ax.set_xlabel(label_x)
-                plt.setp(ax.get_xticklabels(), rotation=35, ha="right", rotation_mode="anchor")
+                a_c.set_xlabel(label_x)
+                plt.setp(a_c.get_xticklabels(), rotation=35, ha="right", rotation_mode="anchor")
             else:
-                ax.set_xticklabels([])
+                a_c.set_xticklabels([])
             if j == 0 and i > 0:
-                ax.set_ylabel(label_y)
+                a_c.set_ylabel(label_y)
             elif i != j:
-                ax.set_yticklabels([])
-    # legend and numbers in the empty corner
-    handles = [Patch(facecolor=to_rgba(c, 0.32), edgecolor=c, label=name) for name, c, _ in sets]
-    handles.append(Line2D([], [], color=INK, lw=0.9, marker="s", ms=3.5, label="truth"))
-    y_top = 1 - (top + 0.05) / height
-    legend_rows = 1 if len(sets) > 1 else len(handles)                       # two fits: one row, so that the numbers fit under it
-    fig.legend(handles=handles, loc="upper right", bbox_to_anchor=(0.985, y_top), fontsize=8.5, handlelength=1.4, ncol=len(handles) // legend_rows,
-               columnspacing=1.2, borderaxespad=0.0)
-    lines = []
-    for key, _, short in params:
-        parts = []
-        for name, _, d in sets:
-            lo, med, hi = np.quantile(d[key], [0.16, 0.5, 0.84])
-            err = max(min(hi - med, med - lo), 1e-12)
-            parts.append(f"{_number(med, err)} (+{_number(hi - med, err)} −{_number(med - lo, err)})")
-        true = f"   truth {float(_number(truth[key], err)):g}" if key in truth else ""
-        lines.append(f"{short} = " + "  |  ".join(parts) + true)
-    order = "" if len(sets) == 1 else "\n(" + "  |  ".join(name for name, _, _ in sets) + ")"
-    fig.text(0.985, y_top - (0.24 * legend_rows + 0.16) / height, "median and 68% interval" + order + "\n" + "\n".join(lines), ha="right", va="top",
-             fontsize=7.6 if len(sets) == 1 or n > 4 else 6.9, color=INK, linespacing=1.55)
-    fig.text(0.02, 1 - 0.1 / height, title, ha="left", va="top", fontsize=10.5, fontweight="bold", linespacing=1.3)
-    fig.text(0.02, 0.06 / height, caption, fontsize=7.5, color=INK2, ha="left", va="bottom", linespacing=1.4)
-    fig.subplots_adjust(left=0.78 / width, right=0.985, top=1 - top / height, bottom=bottom / height, wspace=0.07, hspace=0.07)
+                a_c.set_yticklabels([])
+    handles = [Patch(facecolor=to_rgba(f["color"], 0.32), edgecolor=f["color"], label=f["name"]) for f in fits]
+    handles.append(Line2D([], [], color=INK, lw=0.9, marker="s", ms=3.5, label="true value"))
+    handles.append(Line2D([], [], color=PRIOR_GREY, lw=1.0, ls=(0, (1.2, 1.6)), label="prior"))
+    if guide:
+        handles.append(Line2D([], [], color=INK2, lw=0.9, ls=(0, (4, 2)), label=f"constant {COMBO}"))
+    y_legend = y_block + (cell + gap + 0.1 if "M" in f0["draws"] else 0.02)
+    fig.legend(handles=handles, loc="upper right", bbox_to_anchor=(fx(XC + Hc), fy(y_legend)), fontsize=8, handlelength=1.5, labelspacing=0.5, borderaxespad=0.0)
+    if "M" in f0["draws"]:                                                   # the masses, in the empty corner
+        x0 = XC + cell + gap + 0.62
+        a_m = fig.add_axes(box(x0, y_block + 0.02, XC + Hc - x0, cell - 0.5))
+        a_m.axhline(0, color=INK, lw=0.9, zorder=2)
+        for f in fits:
+            q = np.quantile(f["draws"]["M"], [0.16, 0.5, 0.84], axis=0)
+            a_m.errorbar(M, q[1] - M, yerr=[q[1] - q[0], q[2] - q[1]], fmt="o", ms=3.2, color=f["color"], ecolor=f["color"], elinewidth=1.0, mec="white", mew=0.4, zorder=3)
+        a_m.set_xlabel(f"true mass ({MSUN})", labelpad=2)
+        a_m.set_ylabel(f"recovered − true\nmass ({MSUN})")
+        a_m.yaxis.set_major_locator(MaxNLocator(4, symmetric=True))
+        a_m.tick_params(labelsize=7.5)
+        a_m.tick_params(axis="y", length=3)
+        a_m.grid(True)
+        a_m.set_axisbelow(True)
+
+    # ---- below: the six inputs ---------------------------------------------------------------------------------------
+    cols = [0.14, 1.72, 4.55, 5.62] + ([5.62 + 0.5 * (W - 0.16 - 5.62)] if len(fits) > 1 else [])
+    y = y_table
+    fig.add_artist(Line2D([fx(0.14), fx(W - 0.16)], [fy(y - 0.1), fy(y - 0.1)], transform=fig.transFigure, color="#bdbdbd", lw=0.6))
+    for x, text in zip(cols, ["input of the emulator", "in this fit", "true value", "recovered: median and 68% interval"]):
+        fig.text(fx(x + (0.16 if x == cols[3] and len(fits) == 1 else 0.0)), fy(y), text, ha="left", va="top", fontsize=8.0, color=INK2)
+    if len(fits) > 1:                                                        # one column per fit, named on a second line
+        y += 0.19
+    for x, f in zip(cols[3:], fits):
+        fig.add_artist(Rectangle((fx(x), fy(y + 0.125)), 0.1 / W, 0.1 / H, transform=fig.transFigure, facecolor=to_rgba(f["color"], 0.32), edgecolor=f["color"], lw=0.8))
+        if len(fits) > 1:
+            fig.text(fx(x + 0.16), fy(y), f["short"], ha="left", va="top", fontsize=8.0, color=INK2)
+    y += 0.27
+    for name, status, true, cells, kind in table:
+        if kind == "derived":
+            fig.add_artist(Line2D([fx(0.14), fx(W - 0.16)], [fy(y - 0.035), fy(y - 0.035)], transform=fig.transFigure, color=GRID, lw=0.6))
+            y += 0.03
+        color, weight = (INK, "bold") if kind == "free" else (INK2, "normal")
+        fig.text(fx(cols[0]), fy(y), name, ha="left", va="top", fontsize=8.4, color=INK if kind != "derived" else INK2, fontweight=weight)
+        fig.text(fx(cols[1]), fy(y), status, ha="left", va="top", fontsize=8.4, color=color)
+        fig.text(fx(cols[2]), fy(y), true, ha="left", va="top", fontsize=8.4, color=color)
+        for x, text in zip(cols[3:], cells):
+            fig.text(fx(x), fy(y), text, ha="left", va="top", fontsize=8.4, color=color, fontweight=weight)
+        y += 0.2
+    fig.text(fx(0.14), 0.06 / H, caption, fontsize=7.5, color=INK2, ha="left", va="bottom", linespacing=1.4)
     fig.savefig(path)
     plt.close(fig)
     return path
 
 
-def fig_corners(rows, suffix=""):
-    """Corner plots of single fits; see the module docstring. `rows` are the runs of the report; runs saved with
-    the tag 'corner' (longer chains) replace them when they exist."""
+def fig_fits(rows, suffix=""):
+    """The figures of single fits; see the module docstring. `rows` are the runs of the report; runs saved with the
+    tag 'corner' (longer chains) replace them when they exist."""
     if suffix:
         return []
     import mock_report_v2
@@ -671,40 +879,35 @@ def fig_corners(rows, suffix=""):
                 return hit[0]
         return None
 
-    def draws(r, k, names):
-        with np.load(r["path"]) as z:
-            out = {name: z[f"samples__{name}"][k] for name in names}
-        return {name: v.reshape(-1, *v.shape[2:]) for name, v in out.items()}
-
     def first_converged(runs):
         """First noise realisation that every run kept and converged on (the realisations are the same data in every run)."""
         return next((k for k in range(min(kept(r) for r in runs)) if all(r["conv"][k] for r in runs)), None)
 
-    def truth_of(r):
-        c = r["cfg"]
-        return dict(a=c["a"], b=c["b"], m=c["m"], c=4 * c["m"] * c["b"] + c["a"] - 2 * c["m"] * c["a"], log_age=float(np.log10(c["age"])))
-
     def note(runs):
         n = sorted({int(r["cfg"]["chains"]) * int(r["cfg"]["samples"]) for r in runs})
-        return (f"Contours enclose 68% and 95% of the {' and '.join(str(v) for v in n)} posterior draws of one fit "
-                f"(NUTS, {int(runs[0]['cfg']['chains'])} chains; one noise realisation of the cluster).")
+        return (f"One mock cluster, one noise realisation. Contours enclose 68% and 95% of the {' and '.join(str(v) for v in n)} posterior draws "
+                f"(NUTS, {int(runs[0]['cfg']['chains'])} chains).\nLeft: the coloured line is the median and the band 68% of the emulator over these draws; "
+                "the lower panels are relative to Rotevol at the true inputs.")
 
-    P = dict(a=("a", "a", "a"), b=("b", "b", "b"), m=("m", "m", "m"), c=("c", "c = 4mb + a − 2ma", "c"), log_age=("log_age", "log age (Gyr)", "log age"))
-    setup = "15 stars of 0.40 to 1.10 M$_\\odot$, 5% noise in Prot"
+    P = dict(a=("a", "a"), b=("b", "b"), m=("m", "m"), age=("age", "age (Gyr)"))
+    periods = ("Observed", "rotation periods of 15 stars, with 5% noise")
     out = []
 
-    # released emulator, truth at a grid value: b, m, c
+    # released emulator, truth at a grid value
     r = find("wind", False, "random", "val", (1.0, 2.0, 0.3, 0.0, 0.6))
     if r is not None and first_converged([r]) is not None:
-        k, names = first_converged([r]), ("b", "m", "c")
-        out.append(_corner([("released emulator, validation residuals", BLUE, draws(r, k, names))], [P[x] for x in names], truth_of(r),
-                           "Posterior of b, m and c: truth at a grid value (a = 1, b = 2, m = 0.3, 0.6 Gyr)",
-                           note([r]) + f"\n{setup}; masses, metallicity and age known, a known.", os.path.join(OUT, "corner_grid_values.png")))
+        fit = dict(name="released emulator", short="", color=BLUE, **_load_fit(r, first_converged([r])))
+        out.append(_fit_figure([fit], [P["b"], P["m"]], os.path.join(OUT, "fit_grid_values.png"),
+                               "From the rotation periods of a mock cluster to the inputs b and m of the emulator", periods,
+                               ("Inferred: inputs of the emulator", "posterior of the free inputs, b and m"),
+                               note([r]) + "\nReleased emulator, with its validation residuals as the emulator error in the likelihood. "
+                               "The true inputs are at grid values of the training set."))
 
     # an emulator that never saw the true b: without and with the held-out error term
     for b_true, truth in ((2.0, (1.0, 2.0, 0.3, 0.0, 0.6)), (3.0, (2.0, 3.0, 0.3, 0.0, 0.6))):
-        pair = [(name, color, find("wind", False, f"lovo/b/{b_true:g}", error, truth)) for name, color, error in
-                (("held-out residuals", BLUE, "heldout"), ("no error term", ORANGE, "none"))]
+        pair = [(name, color, find("wind", False, f"lovo/b/{b_true:g}", error, truth), short) for name, short, color, error in
+                (("held-out residuals in the likelihood", "with held-out residuals", BLUE, "heldout"),
+                 ("no emulator error in the likelihood", "with no emulator error", ORANGE, "none"))]
         pair = [x for x in pair if x[2] is not None]
         if not pair:
             continue
@@ -714,44 +917,37 @@ def fig_corners(rows, suffix=""):
             k = 0
         if not pair:
             continue
-        names = ("b", "m", "c")
-        a, b, m, _, age = truth
-        out.append(_corner([(name, color, draws(r, k, names)) for name, color, r in pair], [P[x] for x in names], truth_of(pair[0][2]),
-                           f"Posterior of b, m and c: emulator trained without b = {b:g} (truth a = {a:g}, b = {b:g}, m = {m:g}, {age:g} Gyr)",
-                           note([x[2] for x in pair]) + f"\n{setup}; masses, metallicity and age known, a known. The truth lies between the values of b "
-                           "the emulator was trained on.", os.path.join(OUT, f"corner_heldout_b{b:g}.png")))
+        fits = [dict(name=name, short=short, color=color, **_load_fit(r, k)) for name, color, r, short in pair]
+        out.append(_fit_figure(fits, [P["b"], P["m"]], os.path.join(OUT, f"fit_heldout_b{b_true:g}.png"),
+                               f"The same inference with an emulator trained without any track at the true b = {b_true:g}", periods,
+                               ("Inferred: inputs of the emulator", "posterior of the free inputs, b and m, for two treatments of the emulator error"),
+                               note([x[2] for x in pair]) + f"\nThe emulator of this figure never saw a track with b = {b_true:g}, so the true b lies between the values "
+                               "it was trained on. The two fits use the same mock observations."))
 
     # a free
     r = find("wind", True, "random", "val", (1.0, 2.0, 0.3, 0.0, 0.6))
     if r is not None and first_converged([r]) is not None:
-        k, names = first_converged([r]), ("a", "b", "m", "c")
-        out.append(_corner([("released emulator, validation residuals", BLUE, draws(r, k, names))], [P[x] for x in names], truth_of(r),
-                           "Posterior with a free as well: truth a = 1, b = 2, m = 0.3 (c = 2.8), 0.6 Gyr",
-                           note([r]) + f"\n{setup}; masses, metallicity and age known. The prior of a is uniform on [1, 2]: periods do not narrow it.",
-                           os.path.join(OUT, "corner_a_free.png")))
+        fit = dict(name="released emulator", short="", color=BLUE, **_load_fit(r, first_converged([r])))
+        out.append(_fit_figure([fit], [P["a"], P["b"], P["m"]], os.path.join(OUT, "fit_a_free.png"),
+                               "From the rotation periods of a mock cluster to the inputs a, b and m of the emulator", periods,
+                               ("Inferred: inputs of the emulator", "posterior of the free inputs, a, b and m"),
+                               note([r]) + "\nReleased emulator, with its validation residuals as the emulator error in the likelihood. "
+                               "The posterior of a is its prior: the periods do not constrain a."))
 
     # masses and age free
     r = find("joint", False, "random", "val", (1.0, 2.0, 0.3, 0.0, 0.6))
     if r is not None and first_converged([r]) is not None:
-        k = first_converged([r])
-        d = draws(r, k, ("b", "m", "c", "log_age", "M"))
-        M_true = np.array(r["meta"]["cluster"]["M"])
-        stars = [int(np.argmin(np.abs(M_true - v))) for v in (0.40, 0.75, 1.10)]
-        truth = truth_of(r)
-        params = [P[x] for x in ("b", "m", "c", "log_age")]
-        for i in stars:
-            d[f"M{i}"] = d["M"][:, i]
-            truth[f"M{i}"] = float(M_true[i])
-            params.append((f"M{i}", f"M$_{{{M_true[i]:.2f}}}$ (M$_\\odot$)", f"M({M_true[i]:.2f})"))
-        del d["M"]
-        out.append(_corner([("released emulator, validation residuals", BLUE, d)], params, truth,
-                           "Posterior with masses and age free: truth a = 1, b = 2, m = 0.3 (c = 2.8), 0.6 Gyr",
-                           note([r]) + "\n15 stars with Teff (0.007 dex) and Prot (5%); free: b, m, the age (Gaussian prior of 0.04 dex) and the 15 masses, "
-                           "of which three are shown: M with a subscript is the mass of the star whose true mass is the subscript.", os.path.join(OUT, "corner_joint.png")))
+        fit = dict(name="released emulator", short="", color=BLUE, **_load_fit(r, first_converged([r])))
+        out.append(_fit_figure([fit], [P["b"], P["m"], P["age"]], os.path.join(OUT, "fit_joint.png"),
+                               "From Teff and rotation periods of a mock cluster to the inputs of the emulator: masses, age, b and m",
+                               ("Observed", "Teff (0.007 dex) and rotation period (5%) of 15 stars"),
+                               ("Inferred: inputs of the emulator", "posterior of b, m and the age (corner) and of the 15 masses (top right)"),
+                               note([r]) + "\nReleased emulator, with its validation residuals as the emulator error in the likelihood. "
+                               "Masses: posterior median and 68% interval. The age prior is centred on the true age."))
     return [p for p in out if p]
 
 
 def make_all(rows, suffix=""):
-    figures = [fig_recovery(rows, suffix), fig_coverage(rows, suffix), fig_offset_width(rows, suffix), fig_posterior_example(rows, suffix),
-               fig_cluster_periods(rows, suffix), fig_error_term(suffix), fig_gradient_check(suffix), fig_joint_example(rows, suffix)]
-    return [p for p in figures + fig_corners(rows, suffix) if p]
+    figures = [fig_inputs_recovered(rows, suffix), fig_recovery(rows, suffix), fig_coverage(rows, suffix), fig_cluster_periods(rows, suffix),
+               fig_error_term(suffix), fig_gradient_check(suffix)]
+    return [p for p in figures + fig_fits(rows, suffix) if p]
