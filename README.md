@@ -175,6 +175,11 @@ in [`inference_v2/report.txt`](inference_v2/report.txt). In short:
   taken from the held-out tests, repairs this for m and for b outside the range 1 to 3.
 - **Masses and age can be free as well** (18 parameters): at grid values c is recovered to 0.8% and the
   masses to 0.016 M☉.
+- **With all seven outputs observed, every input can be free** (20 parameters; one mock cluster, one noise
+  realisation, 5% noise on each output and 0.007 dex on Teff): [Fe/H] is recovered to 0.004, a and b to
+  0.01 each, m to 0.01 to 0.02, the age to 0.1 Gyr at 0.6 Gyr and the masses to 0.005 M☉
+  (`inference_v2/fit_all_outputs.png`). This is an idealised case: coronal field, mass-loss rate, turnover
+  time and photospheric pressure are not measured to 5% for real stars.
 
 The figures in `inference_v2/` read from the observables to the inputs of the emulator. The first one below
 shows every input that was fitted against its true value, for the released emulator: b and m (and a, when it

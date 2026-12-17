@@ -8,12 +8,17 @@ periods, for many noise realisations, and the script counts how often the true v
 the credible intervals.
 
 Prot depends on (a, b) only through c = 4mb + a - 2ma (exactly, at fixed m). Periods therefore
-constrain c and m, and a and b only through c. Two kinds of fit, each with a known (default) or
-with a free as well (--free-a):
+constrain c and m, and a and b only through c. Three kinds of fit; the first two with a known
+(default) or with a free as well (--free-a):
 
     wind     masses, [Fe/H] and age of the stars are known; free: b and m       (2 parameters, 3 with a)
     joint    the mass of every star and the cluster age are free as well; each star also has an
              observed Teff, and the age a Gaussian prior                       (n + 3 parameters, n + 4 with a)
+    full     every input of the emulator is free: the mass of every star, [Fe/H], a, b, m and the
+             age (uniform in log age). Every output is observed for every star: Teff, Prot, Bcor,
+             Patm, tau_cz, Mdot and L. It shows what the outputs other than the period add to
+             the fit. An idealised case: coronal field, pressure, turnover time and mass-loss
+             rate are not measured to 5% for real stars                         (n + 5 parameters)
 
 With a free the posterior is a thin sheet along the line of constant c, which costs NUTS about ten
 times more gradient evaluations and says nothing new about c and m; it is there to show the
@@ -41,7 +46,7 @@ The emulator error can enter the likelihood as an extra variance, a table in (ma
 
     python mock_inference_v2.py run --model-split lovo/b/2 --a 1 --b 2 --m 0.3 --age 0.6
     python mock_inference_v2.py sweep --set heldout_b                 # every configuration of a set
-    python mock_inference_v2.py sweep --set corner                    # longer chains of the seven fits that are drawn one by one
+    python mock_inference_v2.py sweep --set corner                    # longer chains of the eight fits that are drawn one by one
     python mock_inference_v2.py report                                # tables and figures from saved runs
 
 Without --cpu the script waits for a completely free GPU (autocvd, default mode). In the wind fit the
@@ -65,6 +70,9 @@ PYDEPS = os.environ.get("STELLAREV_PYDEPS", os.path.join(HERE, "..", "..", ".pyd
 MASSES = np.round(np.arange(0.40, 1.1001, 0.05), 2)          # the grid masses of the mock cluster
 SIGMA_PROT = 0.05 / np.log(10.0)                               # 5 per cent in Prot, in dex
 SIGMA_TEFF = 0.007                                             # about 80 K at 5000 K, in dex
+OUTPUTS = ("Teff", "Prot", "Bcor", "Patm", "tau_cz", "Mdot", "L")              # the seven outputs, in the order of the emulator
+SIGMA_ALL = np.array([SIGMA_TEFF] + [SIGMA_PROT] * 6)          # fit "full": noise of every output in dex (5%, Teff as above)
+AGE_RANGE = (0.1, 5.0)                                         # fit "full": the age is uniform in log age over this range, Gyr
 ERROR_AGES = np.logspace(np.log10(0.06), np.log10(13.8), 40)   # ages of the error table, Gyr
 QUANTILES = (0.025, 0.16, 0.5, 0.84, 0.975)
 
@@ -279,6 +287,41 @@ def prot_residuals(split, part, ages=ERROR_AGES):
     return idx, resid
 
 
+def all_residuals(split, part, ages=ERROR_AGES):
+    """As `prot_residuals`, for all seven outputs: the track indices and the residuals (n, len(ages), 7) in log10,
+    in the order of the emulator. Cached."""
+    import jax
+    import jax.numpy as jnp
+    import dataset_v2
+    from emulator_single_v2 import load_emulator
+
+    path = os.path.join(OUT, "cache", f"resid7_{tag_of(split)}_{part}.npz")
+    if os.path.isfile(path):
+        with np.load(path) as z:
+            if len(z["ages"]) == len(ages) and np.allclose(z["ages"], ages):
+                return z["idx"], z["resid"]
+    ds = dataset_v2.load()
+    tr, s = ds["tracks"], ds["structure"]
+    idx = dataset_v2.get_split(dataset_v2.load_splits(), split)[part]
+    emu = load_emulator(split)
+    f = jax.jit(jax.vmap(jax.vmap(lambda M, fe, a, b, m, t: emu.predict(M, fe, a, b, m, t), in_axes=(None,) * 5 + (0,))))
+    end = np.asarray(jax.jit(jax.vmap(emu.end_age))(jnp.asarray(tr["M"][idx]), jnp.asarray(tr["FeH"][idx])), np.float64)
+    resid = np.full((len(idx), len(ages), 7), np.nan)
+    for i in range(0, len(idx), 256):
+        ch = idx[i:i + 256]
+        par = [jnp.asarray(tr[k][ch], jnp.float32) for k in ("M", "FeH", "a", "b", "m")]
+        pred = np.asarray(f(*par, jnp.asarray(np.tile(ages, (len(ch), 1)), jnp.float32)), np.float64)        # (tracks, ages, 7)
+        out = dataset_v2.legacy_arrays(ds, ch)[2]                                                            # (tracks, grid, 7)
+        for k, t in enumerate(ch):
+            sid = tr["struct_id"][t]
+            ok = (ages <= s["t_end"][sid]) & (ages <= end[i + k])
+            truth = np.stack([np.interp(np.log10(ages), s["log_age"][sid], out[k][:, c]) for c in range(7)], axis=-1)
+            resid[i + k, ok] = (pred[k] - truth)[ok]
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    np.savez_compressed(path, idx=idx, resid=resid, ages=ages)
+    return idx, resid
+
+
 def reference_folds(split, kind):
     """The (split, part) pairs whose residuals make the error table of an emulator trained on `split`."""
     import dataset_v2
@@ -292,28 +335,31 @@ def reference_folds(split, kind):
     return [(f"lovo/{dim}/{v}", "test") for dim in ("b", "m") for v in lovo[dim]]
 
 
-def error_table(split, kind):
-    """R.m.s. residual of log Prot in dex on the grid masses and ERROR_AGES: (masses, table (n_mass, n_age))."""
+def error_table(split, kind, all_outputs=False):
+    """R.m.s. residual of log Prot in dex on the grid masses and ERROR_AGES: (masses, table (n_mass, n_age)).
+    With `all_outputs`, of all seven outputs: table (n_mass, n_age, 7)."""
     import dataset_v2
 
     ds = dataset_v2.load()
     tr = ds["tracks"]
     masses = np.unique(tr["M"])
+    shape = (len(masses), len(ERROR_AGES)) + ((7,) if all_outputs else ())
     if kind == "none":
-        return masses, np.zeros((len(masses), len(ERROR_AGES)))
-    idx, resid = zip(*[prot_residuals(s, p) for s, p in reference_folds(split, kind)])
+        return masses, np.zeros(shape)
+    idx, resid = zip(*[(all_residuals if all_outputs else prot_residuals)(s, p) for s, p in reference_folds(split, kind)])
     idx, resid = np.concatenate(idx), np.concatenate(resid)
-    table = np.full((len(masses), len(ERROR_AGES)), np.nan)
+    table = np.full(shape, np.nan).reshape(len(masses), len(ERROR_AGES), -1)
     for i, M in enumerate(masses):
-        r = resid[np.isclose(tr["M"][idx], M)]
-        with np.errstate(invalid="ignore"):
-            n = np.sum(np.isfinite(r), axis=0)
-            table[i] = np.where(n >= 5, np.sqrt(np.nansum(r ** 2, axis=0) / np.maximum(n, 1)), np.nan)
-        good = np.flatnonzero(np.isfinite(table[i]))                         # past the end of the track: last value
-        if len(good) == 0:
-            raise ValueError(f"no residuals at M = {M} for the error table of {split} ({kind})")
-        table[i] = np.interp(np.arange(len(ERROR_AGES)), good, table[i, good])
-    return masses, table
+        r = resid[np.isclose(tr["M"][idx], M)].reshape(-1, len(ERROR_AGES), table.shape[-1])
+        for c in range(table.shape[-1]):
+            with np.errstate(invalid="ignore"):
+                n = np.sum(np.isfinite(r[:, :, c]), axis=0)
+                table[i, :, c] = np.where(n >= 5, np.sqrt(np.nansum(r[:, :, c] ** 2, axis=0) / np.maximum(n, 1)), np.nan)
+            good = np.flatnonzero(np.isfinite(table[i, :, c]))               # past the end of the track: last value
+            if len(good) == 0:
+                raise ValueError(f"no residuals at M = {M} for the error table of {split} ({kind})")
+            table[i, :, c] = np.interp(np.arange(len(ERROR_AGES)), good, table[i, good, c])
+    return masses, table.reshape(shape)
 
 
 def error_covariance(ds, split, cluster, shrink=0.2):
@@ -343,7 +389,7 @@ def error_covariance(ds, split, cluster, shrink=0.2):
 
 
 def error_function(masses, table):
-    """sigma(M, age) in dex, bilinear in (M, log age), in JAX."""
+    """sigma(M, age) in dex, bilinear in (M, log age), in JAX. One value, or (7,) for a table of all outputs."""
     import jax.numpy as jnp
 
     mg, lag, tab = jnp.asarray(masses, jnp.float32), jnp.asarray(np.log10(ERROR_AGES), jnp.float32), jnp.asarray(table, jnp.float32)
@@ -397,6 +443,63 @@ def joint_model(log_age_mean, a_known, y=None, *, emu, feh, n, sigma_prot, sigma
     out = jax.vmap(lambda Mi: emu.predict(Mi, feh, a, b, m, age))(M)        # (n, 7)
     s_prot = jnp.sqrt(sigma_prot ** 2 + jax.vmap(lambda Mi: sigma_emu(Mi, age))(M) ** 2)
     numpyro.sample("y", dist.Normal(out[:, :2], jnp.stack([jnp.full((n,), sigma_teff), s_prot], axis=-1)).to_event(1), obs=y)
+
+
+def full_model(y=None, *, emu, n, sigma_obs, sigma_emu, log_age_range):
+    """Every input free: a, b, m and [Fe/H] (uniform over the ranges of the training grid), the cluster age (uniform
+    in log age over `log_age_range`) and the mass of every star (uniform over the grid). Observed: all seven outputs
+    of every star, y (n, 7) in the order of the emulator, all log10. `sigma_obs` (7,) is the noise in dex and
+    `sigma_emu(M, age)` -> (7,) the emulator error, added in quadrature."""
+    numpyro = import_numpyro()
+    import numpyro.distributions as dist
+    import jax
+    import jax.numpy as jnp
+
+    box = emu.wind_box
+    a = numpyro.sample("a", dist.Uniform(*box["a"]))
+    b = numpyro.sample("b", dist.Uniform(*box["b"]))
+    m = numpyro.sample("m", dist.Uniform(*box["m"]))
+    numpyro.deterministic("c", c_of(a, b, m))
+    feh = numpyro.sample("feh", dist.Uniform(*emu.feh_range))
+    log_age = numpyro.sample("log_age", dist.Uniform(*log_age_range))
+    with numpyro.plate("stars", n):
+        M = numpyro.sample("M", dist.Uniform(*emu.mass_range))
+    age = 10.0 ** log_age
+    out = jax.vmap(lambda Mi: emu.predict(Mi, feh, a, b, m, age))(M)        # (n, 7)
+    s = jnp.sqrt(sigma_obs ** 2 + jax.vmap(lambda Mi: sigma_emu(Mi, age))(M) ** 2)
+    numpyro.sample("y", dist.Normal(out, s).to_event(2), obs=y)
+
+
+def full_start(emu, Y, sigma, log_age_range):
+    """Starting point of the chains of the fit of all outputs, per realisation: on a coarse grid of ages, the mass of
+    each star from its Teff and L (which hardly depend on the wind), then the best (a, b, m, age) on a coarse grid for
+    all outputs. [Fe/H] starts at the middle of its range. Y (R, n, 7), sigma (7,) in dex."""
+    import jax
+    import jax.numpy as jnp
+
+    feh0 = 0.5 * (emu.feh_range[0] + emu.feh_range[1])
+    la = np.linspace(log_age_range[0] + 0.05, log_age_range[1] - 0.05, 12)
+    mg = np.linspace(*emu.mass_range, 221)
+    edge = lambda lo, hi, k: np.linspace(lo + 0.08 * (hi - lo), hi - 0.08 * (hi - lo), k)
+    A, B, Mw = (jnp.asarray(g.ravel(), jnp.float32) for g in np.meshgrid(edge(*emu.wind_box["a"], 3), edge(*emu.wind_box["b"], 14),
+                                                                         edge(*emu.wind_box["m"], 9), indexing="ij"))
+    struct = np.asarray(jax.jit(jax.vmap(jax.vmap(lambda M, t: emu.predict(M, feh0, 1.5, 2.0, 0.3, t), in_axes=(0, None)), in_axes=(None, 0)))(
+        jnp.asarray(mg, jnp.float32), jnp.asarray(10.0 ** la, jnp.float32)))[..., [0, 6]]                     # (ages, masses, 2): Teff and L
+    wind = jax.jit(jax.vmap(jax.vmap(jax.vmap(lambda M, t, a, b, m: emu.predict(M, feh0, a, b, m, t), in_axes=(0, None, None, None, None)),
+                                     in_axes=(None, None, 0, 0, 0)), in_axes=(0, 0, None, None, None)))
+    Y = np.asarray(Y, np.float64)
+    start = dict(M=[], log_age=[], a=[], b=[], m=[])
+    for y in Y:
+        d = (struct[:, None, :, :] - y[None, :, None, [0, 6]]) / sigma[[0, 6]]                                # (ages, n, masses, 2)
+        M_age = np.clip(mg[np.argmin(np.sum(d ** 2, axis=-1), axis=-1)], emu.mass_range[0] + 0.01, emu.mass_range[1] - 0.01)   # (ages, n)
+        pred = np.asarray(wind(jnp.asarray(M_age, jnp.float32), jnp.asarray(10.0 ** la, jnp.float32), A, B, Mw))  # (ages, grid, n, 7)
+        chi2 = np.sum(((pred - y) / sigma) ** 2, axis=(-1, -2))
+        i, j = np.unravel_index(np.argmin(chi2), chi2.shape)
+        for k, v in (("M", M_age[i]), ("log_age", la[i]), ("a", float(A[j])), ("b", float(B[j])), ("m", float(Mw[j]))):
+            start[k].append(v)
+    start = {k: jnp.asarray(np.array(v), jnp.float32) for k, v in start.items()}
+    start["feh"] = jnp.full((len(Y),), feh0, jnp.float32)
+    return start
 
 
 _COMPILED = {}
@@ -486,10 +589,10 @@ class Context:
             self._emu[split] = load_emulator(split)
         return self._emu[split]
 
-    def error(self, split, kind):
-        if (split, kind) not in self._err:
-            self._err[(split, kind)] = error_table(split, kind)
-        return self._err[(split, kind)]
+    def error(self, split, kind, all_outputs=False):
+        if (split, kind, all_outputs) not in self._err:
+            self._err[(split, kind, all_outputs)] = error_table(split, kind, all_outputs)
+        return self._err[(split, kind, all_outputs)]
 
 
 def run_name(cfg):
@@ -503,6 +606,8 @@ def run_config(ctx, cfg, verbose=True):
     import jax.numpy as jnp
     import dataset_v2
 
+    if cfg["fit"] == "full":                                                 # every input is free in this fit, a included
+        cfg = dict(cfg, free_a=True)
     path = os.path.join(OUT, "runs", run_name(cfg) + ".npz")
     if os.path.isfile(path) and not cfg.get("overwrite"):
         if verbose:
@@ -548,6 +653,24 @@ def run_config(ctx, cfg, verbose=True):
         model = functools.partial(wind_model, mu_fn=mu_fn, box=box, free_a=free_a, full_cov=full_cov)
         samples, extra, timing = run_nuts(model, keys, Y, args=(data, sigma, jnp.float32(cl["a"])),
                                           cache_key=cache_key + (free_a, full_cov) + tuple(sorted(box.items())), **kw)
+    elif cfg["fit"] == "full":
+        if cfg["predictor"] != "emulator":
+            raise ValueError("the fit of all outputs is implemented for the emulator only")
+        truth.update(feh=cl["feh"], log_age=float(np.log10(cl["age"])))
+        sig_all = error_function(*ctx.error(split, cfg["error"], all_outputs=True))
+        sig_emu = np.asarray(jax.vmap(lambda M: sig_all(M, cl["age"]))(jnp.asarray(cl["M"], jnp.float32)), np.float64)      # (n, 7)
+        noise = np.concatenate([noise, rng.standard_normal((R, n, 5))], axis=-1)       # Teff and Prot keep the noise of the other fits
+        Y = jnp.asarray(cl["truth"][None] + SIGMA_ALL * noise, jnp.float32)            # (R, n, 7), in the order of the emulator
+        log_age_range = tuple(float(v) for v in np.log10(AGE_RANGE))
+        model_all = np.asarray(jax.jit(jax.vmap(lambda M: emu.predict(M, cl["feh"], cl["a"], cl["b"], cl["m"], cl["age"])))(
+            jnp.asarray(cl["M"], jnp.float32)), np.float64)                            # (n, 7)
+        model_at_truth = model_all[:, 1]
+        full_meta = dict(outputs=list(OUTPUTS), truth_all=cl["truth"].tolist(), model_all_at_truth=model_all.tolist(),
+                         sigma_obs_all_dex=SIGMA_ALL.tolist(), age_range_gyr=list(AGE_RANGE), feh_range=list(emu.feh_range))
+        init = full_start(emu, Y, SIGMA_ALL, log_age_range)
+        model = functools.partial(full_model, emu=emu, n=n, sigma_obs=jnp.asarray(SIGMA_ALL, jnp.float32), sigma_emu=sig_all,
+                                  log_age_range=log_age_range)
+        samples, extra, timing = run_nuts(model, keys, Y, init_values=init, cache_key=("full", split, cfg["error"], n), **kw)
     else:
         if cfg["predictor"] != "emulator":
             raise ValueError("the joint fit is implemented for the emulator only")
@@ -583,7 +706,7 @@ def run_config(ctx, cfg, verbose=True):
     summ = summarise(samples, extra, {k: truth[k] for k in truth})
     lines = {k: coverage_line(summ, k) for k in truth}
     stars = None
-    if cfg["fit"] == "joint":
+    if cfg["fit"] in ("joint", "full"):
         M = samples["M"].reshape(R, -1, n)                                   # (R, draws, n)
         zM = (M.mean(1) - cl["M"][None, :]) / M.std(1)
         qM = np.quantile(M, [0.16, 0.84, 0.025, 0.975], axis=1)
@@ -597,6 +720,8 @@ def run_config(ctx, cfg, verbose=True):
                 divergences_per_run=float(np.mean(summ["_sampler"]["divergences"])),
                 runs_with_divergences=float(np.mean(summ["_sampler"]["divergences"] > 0)),
                 gradient_evaluations_per_draw=float(np.mean(summ["_sampler"]["steps"])), device=jax.devices()[0].platform)
+    if cfg["fit"] == "full":
+        meta.update(full_meta)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     keep = min(R, int(cfg.get("keep", 4)))                                   # full chains of the first few realisations
     arrays = {f"{k}__{f}": v for k, d in summ.items() for f, v in d.items() if isinstance(v, np.ndarray)}
@@ -650,7 +775,8 @@ def config_set(name, ages=(0.6, 2.5), fehs=(0.0,)):
                dict(star, model_split="lovo/b/2", error="none", a=1.0, b=2.0), dict(star, model_split="lovo/b/2", error="heldout", a=1.0, b=2.0),
                dict(star, model_split="lovo/b/3", error="none", a=2.0, b=3.0), dict(star, model_split="lovo/b/3", error="heldout", a=2.0, b=3.0),
                dict(star, model_split="random", error="val", a=1.0, b=2.0, free_a=True),
-               dict(star, model_split="random", error="val", a=1.0, b=2.0, fit="joint")]
+               dict(star, model_split="random", error="val", a=1.0, b=2.0, fit="joint"),
+               dict(star, model_split="random", error="val", a=1.0, b=2.0, fit="full", free_a=True, feh=0.1)]     # [Fe/H] free: truth inside its range
     else:
         raise ValueError(f"unknown set {name}")
     return out
@@ -662,7 +788,7 @@ def main():
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--cpu", action="store_true")
     common.add_argument("--cache", default=os.path.join(HERE, ".cache_v2", "master_Prot0.npy"), help=".npy cache of the raw table")
-    common.add_argument("--fit", choices=["wind", "joint"], default=None)
+    common.add_argument("--fit", choices=["wind", "joint", "full"], default=None)
     common.add_argument("--free-a", action="store_true", help="sample a as well (default: a is known and fixed at its true value)")
     common.add_argument("--predictor", choices=["emulator", "interpolation"], default=None)
     common.add_argument("--error", choices=["none", "val", "heldout", "heldout-cov"], default=None)
@@ -682,7 +808,7 @@ def main():
         r.add_argument(f"--{k}", type=float, default=None)
     s = sub.add_parser("sweep", parents=[common], help="every configuration of a named set")
     s.add_argument("--set", required=True, choices=["heldout_b", "heldout_m", "grid", "corner"],
-                   help="corner: the seven fits that are drawn one by one (fit_*.png), with longer chains, saved with the tag 'corner'")
+                   help="corner: the eight fits that are drawn one by one (fit_*.png), with longer chains, saved with the tag 'corner'")
     s.add_argument("--ages", type=float, nargs="*", default=[0.6, 2.5])
     s.add_argument("--fehs", type=float, nargs="*", default=[0.0])
     s.add_argument("--part", default=None, help="i/n: run the i-th of n slices of the set (for several processes)")

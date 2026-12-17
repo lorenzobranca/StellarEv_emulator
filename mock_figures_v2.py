@@ -24,6 +24,8 @@ free inputs (right), and a table of the six inputs with what was known, what was
     fit_heldout_b3     the same for b = 3
     fit_a_free         rotation periods to a, b and m
     fit_joint          Teff and rotation periods to the 15 masses, the age, b and m
+    fit_all_outputs    all seven outputs to all six inputs: the 15 masses, [Fe/H], a, b, m and the age (an idealised
+                       case; the left side shows the six outputs other than Teff against Teff)
 
 The other direction and the ingredients
     cluster_periods    from the inputs to the observable: the periods the emulator gives at the true inputs of one
@@ -579,7 +581,7 @@ def _context():
 def _load_fit(r, k, n_pred=400):
     """Realisation k of run r: the posterior draws {name: (draws, ...)}, the observations, Rotevol at the true inputs and
     the emulator at `n_pred` of the draws. Observations, Rotevol and predictions are (..., stars, q) with q = log Prot,
-    and log Teff as well when the fit used it."""
+    and log Teff as well when the fit used it; for the fit of all outputs, the seven outputs in the order of the emulator."""
     import jax
     import jax.numpy as jnp
     import mock_inference_v2 as mi
@@ -601,13 +603,18 @@ def _load_fit(r, k, n_pred=400):
         mu_fn, data = mi.emulator_prot(emu, cl)
         pred = np.asarray(jax.jit(jax.vmap(lambda a, b, m: mu_fn(a, b, m, data)))(f32(a), f32(d["b"][sel]), f32(d["m"][sel])), float)[..., None]
         rot, obs = np.array(r["meta"]["truth_logProt"], float)[:, None], obs[:, None]
+    elif cfg["fit"] == "full":
+        one = lambda M, fe, a, b, m, la: jax.vmap(lambda Mi: emu.predict(Mi, fe, a, b, m, 10.0 ** la))(M)
+        pred = np.asarray(jax.jit(jax.vmap(one))(f32(d["M"][sel]), f32(d["feh"][sel]), f32(a), f32(d["b"][sel]), f32(d["m"][sel]), f32(d["log_age"][sel])), float)
+        rot = np.array(r["meta"]["truth_all"], float)
+        d["age"] = 10.0 ** d["log_age"]
     else:
         one = lambda M, a, b, m, la: jax.vmap(lambda Mi: emu.predict(Mi, cl["feh"], a, b, m, 10.0 ** la)[:2])(M)
         pred = np.asarray(jax.jit(jax.vmap(one))(f32(d["M"][sel]), f32(a), f32(d["b"][sel]), f32(d["m"][sel]), f32(d["log_age"][sel])), float)[..., ::-1]
         rot = mi.make_cluster(ctx.ds, ctx.rot, cl["a"], cl["b"], cl["m"], cl["feh"], cl["age"])["truth"][:, [1, 0]]
         obs = obs[:, ::-1]                                                   # saved as (log Teff, log Prot)
         d["age"] = 10.0 ** d["log_age"]
-    return dict(draws=d, obs=obs, pred=pred, rot=rot, cluster=cl, cfg=cfg, run=r)
+    return dict(draws=d, obs=obs, pred=pred, rot=rot, cluster=cl, cfg=cfg, run=r, feh_range=tuple(float(v) for v in emu.feh_range))
 
 
 def _input_rows(fits):
@@ -628,15 +635,68 @@ def _input_rows(fits):
         rows.append(("mass of each star", "free, one per star: " + uniform("M", f" {MSUN}")[6:], span, cells, "free"))
     else:
         rows.append(("mass of each star", "known", span, blank, "known"))
-    rows.append(("[Fe/H]", "known", f"{cl['feh']:g}", blank, "known"))
+    if "feh" in free:
+        lo, hi = fits[0]["feh_range"]
+        rows.append(("[Fe/H]", f"free: uniform prior, {lo:g} to {hi:g}", f"{cl['feh']:g}", result("feh"), "free"))
+    else:
+        rows.append(("[Fe/H]", "known", f"{cl['feh']:g}", blank, "known"))
     for key in ("a", "b", "m"):
         rows.append((key, uniform(key), f"{cl[key]:g}", result(key), "free") if key in free else (key, "known", f"{cl[key]:g}", blank, "known"))
     if "age" in free:
-        rows.append(("age", f"free: Gaussian prior, {cfg['age_prior_sd']:g} dex in log age", f"{cl['age']:g} Gyr", result("age", " Gyr"), "free"))
+        how = (f"free: uniform prior in log age, {fits[0]['run']['meta']['age_range_gyr'][0]:g} to {fits[0]['run']['meta']['age_range_gyr'][1]:g} Gyr"
+               if cfg["fit"] == "full" else f"free: Gaussian prior, {cfg['age_prior_sd']:g} dex in log age")
+        rows.append(("age", how, f"{cl['age']:g} Gyr", result("age", " Gyr"), "free"))
     else:
         rows.append(("age", "known", f"{cl['age']:g} Gyr", blank, "known"))
     rows.append((COMBO, "not an input; a and b enter Prot only through it", f"{cl['c']:g}", result("c"), "derived"))
     return rows
+
+
+def _observed_all(fig, box, fits, x0, y0, width, height):
+    """Left block of the figure of the fit of all outputs: the six outputs other than Teff, each against Teff, with the
+    mock observations, Rotevol at the true inputs and the emulator at the posterior draws. `box(x, y, w, h)` places axes
+    in inches from the top left; the block starts at (x0, y0) and is `width` by `height`."""
+    f0 = fits[0]
+    rot, obs = f0["rot"].copy(), f0["obs"].copy()                           # (stars, 7), log10, in the order of the emulator
+    sig = np.array(f0["run"]["meta"]["sigma_obs_all_dex"])
+    day = np.log10(86400.0)                                                  # the turnover time is stored in seconds
+    panels = [(1, "rotation period (d)", 0.0), (6, "luminosity (L$_\\odot$)", 0.0), (2, "coronal field (B$_\\odot$)", 0.0),
+              (5, "mass-loss rate (Rotevol units)", 0.0), (4, "convective turnover time (d)", day), (3, "photospheric pressure (cgs)", 0.0)]
+    gap_x, gap_y = 0.9, 0.16
+    w, h = 0.5 * (width - gap_x), (height - 2 * gap_y) / 3.0
+    bars = lambda v, s: [v * (1 - 10.0 ** -s), v * (10.0 ** s - 1)]
+    x_rot, x_obs = 10.0 ** rot[:, 0], 10.0 ** obs[:, 0]
+    for k, (c, label, shift) in enumerate(panels):
+        ax = fig.add_axes(box(x0 + (k % 2) * (w + gap_x), y0 + (k // 2) * (h + gap_y), w, h))
+        ax.plot(x_rot, 10.0 ** (rot[:, c] - shift), color=INK2, lw=1.1, zorder=2)
+        for f in fits:
+            q = np.quantile(f["pred"], [0.16, 0.5, 0.84], axis=0)            # (3, stars, 7)
+            x = 10.0 ** q[1][:, 0]
+            ax.fill_between(x, 10.0 ** (q[0][:, c] - shift), 10.0 ** (q[2][:, c] - shift), color=f["color"], alpha=0.25, lw=0, zorder=3)
+            ax.plot(x, 10.0 ** (q[1][:, c] - shift), color=f["color"], lw=1.3, zorder=4)
+        y = 10.0 ** (obs[:, c] - shift)
+        ax.errorbar(x_obs, y, yerr=bars(y, sig[c]), xerr=bars(x_obs, sig[0]), fmt="o", ms=2.8, color=INK, ecolor=INK, elinewidth=0.8, mec="white", mew=0.4, zorder=5)
+        ax.set_yscale("log")
+        lo, hi = ax.get_ylim()
+        cand = [mant * 10.0 ** e for e in range(-30, 31) for mant in (1, 2, 5)]
+        ticks = [t for t in cand if lo <= t <= hi]
+        if len(ticks) > 5:
+            ticks = [t for t in cand[::3] if lo <= t <= hi]                 # decades only
+        if len(ticks) > 5:
+            ticks = ticks[::2]
+        ax.set_yticks(ticks)
+        ax.set_yticklabels([f"{t:g}" for t in ticks])
+        ax.minorticks_off()
+        ax.set_ylabel(label, labelpad=2)
+        ax.set_xlim(max(x_rot.max(), x_obs.max()) * 1.03, min(x_rot.min(), x_obs.min()) * 0.97)               # cool stars on the right
+        ax.set_xticks([6000, 5000, 4000])
+        ax.grid(True)
+        ax.set_axisbelow(True)
+        ax.tick_params(axis="y", length=3, labelsize=7.5)
+        if k // 2 == 2:
+            ax.set_xlabel("effective temperature (K)")
+        else:
+            ax.set_xticklabels([])
 
 
 def _fit_figure(fits, params, path, title, observed, inferred, caption, bins=30, smooth=1.1):
@@ -656,11 +716,11 @@ def _fit_figure(fits, params, path, title, observed, inferred, caption, bins=30,
 
     f0 = fits[0]
     cl, cfg = f0["cluster"], f0["cfg"]
-    joint = f0["obs"].shape[1] == 2
+    joint, full = f0["obs"].shape[1] == 2, f0["obs"].shape[1] == 7
     n = len(params)
-    cell, gap = (1.85, 0.09) if n == 2 else (1.52, 0.08)
+    cell, gap = {2: (1.85, 0.09), 3: (1.52, 0.08)}.get(n, (1.24, 0.08))
     Hc = n * cell + (n - 1) * gap                                            # the corner is a square of this side, in inches
-    XL, LW = 0.80, 3.3                                                       # left block: left edge and width of its panels
+    XL, LW = 0.80, (4.8 if full else 3.3)                                    # left block: left edge and width of its panels
     XA = XL + LW + 0.14                                                      # the arrow starts here
     XC = XA + 0.86 + 0.70                                                    # left edge of the corner
     W = XC + Hc + 0.16
@@ -682,55 +742,60 @@ def _fit_figure(fits, params, path, title, observed, inferred, caption, bins=30,
         fig.text(fx(x), fy(y_head + 0.21), rest, ha="left", va="top", fontsize=8.0, color=INK2)
 
     # ---- left: the observables --------------------------------------------------------------------------------------
-    n_res = 2 if joint else 1
-    h_res = 0.92 if joint else 1.05
-    h_main = Hc - n_res * (h_res + 0.13)
-    ax = fig.add_axes(box(XL, y_block, LW, h_main))
-    res = [fig.add_axes(box(XL, y_block + h_main + 0.13 + i * (h_res + 0.13), LW, h_res)) for i in range(n_res)]
     M, rot, obs = cl["M"], f0["rot"], f0["obs"]
-    x_star = 10.0 ** rot[:, 1] if joint else M                               # where a star sits in the lower panels
-    x_obs = 10.0 ** obs[:, 1] if joint else M
-    pct = lambda dex: 100.0 * (10.0 ** np.asarray(dex) - 1.0)
-    ax.plot(x_star, 10.0 ** rot[:, 0], color=INK2, lw=1.1, zorder=2)
-    for f in fits:
-        q = np.quantile(f["pred"], [0.16, 0.5, 0.84], axis=0)                # (3, stars, quantities)
-        x = 10.0 ** q[1][:, 1] if joint else M
-        ax.fill_between(x, 10.0 ** q[0][:, 0], 10.0 ** q[2][:, 0], color=f["color"], alpha=0.25, lw=0, zorder=3)
-        ax.plot(x, 10.0 ** q[1][:, 0], color=f["color"], lw=1.3, zorder=4)
+    if full:
+        h_main = Hc
+        _observed_all(fig, box, fits, XL, y_block, LW, Hc)
+    else:
+        n_res = 2 if joint else 1
+        h_res = 0.92 if joint else 1.05
+        h_main = Hc - n_res * (h_res + 0.13)
+        ax = fig.add_axes(box(XL, y_block, LW, h_main))
+        res = [fig.add_axes(box(XL, y_block + h_main + 0.13 + i * (h_res + 0.13), LW, h_res)) for i in range(n_res)]
+        x_star = 10.0 ** rot[:, 1] if joint else M                               # where a star sits in the lower panels
+        x_obs = 10.0 ** obs[:, 1] if joint else M
+        pct = lambda dex: 100.0 * (10.0 ** np.asarray(dex) - 1.0)
+        ax.plot(x_star, 10.0 ** rot[:, 0], color=INK2, lw=1.1, zorder=2)
+        for f in fits:
+            q = np.quantile(f["pred"], [0.16, 0.5, 0.84], axis=0)                # (3, stars, quantities)
+            x = 10.0 ** q[1][:, 1] if joint else M
+            ax.fill_between(x, 10.0 ** q[0][:, 0], 10.0 ** q[2][:, 0], color=f["color"], alpha=0.25, lw=0, zorder=3)
+            ax.plot(x, 10.0 ** q[1][:, 0], color=f["color"], lw=1.3, zorder=4)
+            for i, a_res in enumerate(res):
+                a_res.fill_between(x_star, pct(q[0][:, i] - rot[:, i]), pct(q[2][:, i] - rot[:, i]), color=f["color"], alpha=0.25, lw=0, zorder=3)
+                a_res.plot(x_star, pct(q[1][:, i] - rot[:, i]), color=f["color"], lw=1.3, zorder=4)
+        sig = (SIGMA_OBS, SIGMA_TEFF)
+        bars = lambda v, s: [v * (1 - 10.0 ** -s), v * (10.0 ** s - 1)]
+        ax.errorbar(x_obs, 10.0 ** obs[:, 0], yerr=bars(10.0 ** obs[:, 0], sig[0]), xerr=bars(x_obs, sig[1]) if joint else None, fmt="o", ms=3.0, color=INK,
+                    ecolor=INK, elinewidth=0.8, mec="white", mew=0.4, zorder=5)
+        ax.set_yscale("log")
+        inside = lambda values: [t for t in values if ax.get_ylim()[0] <= t <= ax.get_ylim()[1]]
+        ticks = inside((0.2, 0.3, 0.5, 1, 2, 3, 5, 10, 20, 30, 50, 100))
+        ticks = ticks if len(ticks) <= 6 else inside((0.2, 0.5, 1, 2, 5, 10, 20, 50, 100))
+        ax.set_yticks(ticks)
+        ax.set_yticklabels([f"{t:g}" for t in ticks])
+        ax.minorticks_off()
+        ax.set_ylabel("rotation period (d)")
+        ax.set_xticklabels([])
         for i, a_res in enumerate(res):
-            a_res.fill_between(x_star, pct(q[0][:, i] - rot[:, i]), pct(q[2][:, i] - rot[:, i]), color=f["color"], alpha=0.25, lw=0, zorder=3)
-            a_res.plot(x_star, pct(q[1][:, i] - rot[:, i]), color=f["color"], lw=1.3, zorder=4)
-    sig = (SIGMA_OBS, SIGMA_TEFF)
-    bars = lambda v, s: [v * (1 - 10.0 ** -s), v * (10.0 ** s - 1)]
-    ax.errorbar(x_obs, 10.0 ** obs[:, 0], yerr=bars(10.0 ** obs[:, 0], sig[0]), xerr=bars(x_obs, sig[1]) if joint else None, fmt="o", ms=3.0, color=INK,
-                ecolor=INK, elinewidth=0.8, mec="white", mew=0.4, zorder=5)
-    ax.set_yscale("log")
-    inside = lambda values: [t for t in values if ax.get_ylim()[0] <= t <= ax.get_ylim()[1]]
-    ticks = inside((0.2, 0.3, 0.5, 1, 2, 3, 5, 10, 20, 30, 50, 100))
-    ticks = ticks if len(ticks) <= 6 else inside((0.2, 0.5, 1, 2, 5, 10, 20, 50, 100))
-    ax.set_yticks(ticks)
-    ax.set_yticklabels([f"{t:g}" for t in ticks])
-    ax.minorticks_off()
-    ax.set_ylabel("rotation period (d)")
-    ax.set_xticklabels([])
-    for i, a_res in enumerate(res):
-        a_res.axhline(0, color=INK2, lw=1.1, zorder=2)
-        a_res.errorbar(x_star, pct(obs[:, i] - rot[:, i]), yerr=pct(sig[i]), fmt="o", ms=3.0, color=INK, ecolor=INK, elinewidth=0.8, mec="white", mew=0.4, zorder=5)
-        a_res.set_ylabel(("Prot", "Teff")[i] + " relative to\nRotevol (%)")
-        top = max(np.abs(a_res.get_ylim()).max(), 2.6 * pct(sig[i]))
-        a_res.set_ylim(-top, top)
-        a_res.yaxis.set_major_locator(MaxNLocator(4, symmetric=True))
-        if i < n_res - 1:
-            a_res.set_xticklabels([])
-    for a_all in [ax] + res:
-        a_all.grid(True)
-        a_all.set_axisbelow(True)
-        a_all.tick_params(axis="y", length=3)
-        if joint:
-            a_all.set_xlim(max(x_star.max(), x_obs.max()) * 1.03, min(x_star.min(), x_obs.min()) * 0.97)     # cool stars on the right
-        else:
-            a_all.set_xlim(M.min() - 0.035, M.max() + 0.035)
-    res[-1].set_xlabel("effective temperature (K)" if joint else f"mass ({MSUN}), a known input in this fit")
+            a_res.axhline(0, color=INK2, lw=1.1, zorder=2)
+            a_res.errorbar(x_star, pct(obs[:, i] - rot[:, i]), yerr=pct(sig[i]), fmt="o", ms=3.0, color=INK, ecolor=INK, elinewidth=0.8, mec="white", mew=0.4, zorder=5)
+            a_res.set_ylabel(("Prot", "Teff")[i] + " relative to\nRotevol (%)")
+            top = max(np.abs(a_res.get_ylim()).max(), 2.6 * pct(sig[i]))
+            a_res.set_ylim(-top, top)
+            a_res.yaxis.set_major_locator(MaxNLocator(4, symmetric=True))
+            if i < n_res - 1:
+                a_res.set_xticklabels([])
+        for a_all in [ax] + res:
+            a_all.grid(True)
+            a_all.set_axisbelow(True)
+            a_all.tick_params(axis="y", length=3)
+            if joint:
+                a_all.set_xlim(max(x_star.max(), x_obs.max()) * 1.03, min(x_star.min(), x_obs.min()) * 0.97)     # cool stars on the right
+            else:
+                a_all.set_xlim(M.min() - 0.035, M.max() + 0.035)
+        res[-1].set_xlabel("effective temperature (K)" if joint else f"mass ({MSUN}), a known input in this fit")
+
     handles = [Line2D([], [], ls="none", marker="o", ms=3.5, color=INK, label="mock observations, with their noise"),
                Line2D([], [], color=INK2, lw=1.1, label="Rotevol at the true inputs")]
     for f in fits:
@@ -739,25 +804,31 @@ def _fit_figure(fits, params, path, title, observed, inferred, caption, bins=30,
                labelspacing=0.32, borderaxespad=0.0)
 
     # ---- the arrow ---------------------------------------------------------------------------------------------------
-    y_arrow = y_block + 0.5 * h_main
+    y_arrow = y_block + (0.3 if full else 0.5) * h_main
     fig.add_artist(FancyArrowPatch((fx(XA), fy(y_arrow)), (fx(XA + 0.86), fy(y_arrow)), transform=fig.transFigure, arrowstyle="-|>", mutation_scale=16,
                                    color=INK2, lw=1.4))
     fig.text(fx(XA + 0.4), fy(y_arrow - 0.12), "NUTS, with\nthe emulator\nas the model", ha="center", va="bottom", fontsize=7.6, color=INK2, linespacing=1.3)
 
     # ---- right: the posterior of the free inputs ------------------------------------------------------------------------
-    truth = dict(a=cl["a"], b=cl["b"], m=cl["m"], age=cl["age"])
+    truth = dict(a=cl["a"], b=cl["b"], m=cl["m"], age=cl["age"], feh=cl["feh"])
     uniform = lambda lo, hi: (lambda x: np.where((x >= lo) & (x <= hi), 1.0 / (hi - lo), 0.0))
-    prior = {key: uniform(*PRIOR[key]) for key in ("a", "b", "m")}
-    sd = float(cfg["age_prior_sd"])
-    prior["age"] = lambda x: np.exp(-0.5 * ((np.log10(x) - np.log10(cl["age"])) / sd) ** 2) / (np.sqrt(2 * np.pi) * sd * x * np.log(10.0))
+    box_of = dict(PRIOR, feh=f0["feh_range"])
+    prior = {key: uniform(*box_of[key]) for key in ("a", "b", "m", "feh")}
+    if full:                                                                 # uniform in log age
+        lo_age, hi_age = f0["run"]["meta"]["age_range_gyr"]
+        prior["age"] = lambda x: np.where((x >= lo_age) & (x <= hi_age), 1.0 / (x * np.log(hi_age / lo_age)), 0.0)
+    else:                                                                    # Gaussian in log age, centred on the true age
+        sd = float(cfg["age_prior_sd"])
+        prior["age"] = lambda x: np.exp(-0.5 * ((np.log10(x) - np.log10(cl["age"])) / sd) ** 2) / (np.sqrt(2 * np.pi) * sd * x * np.log(10.0))
     lim = {}
     for key, _ in params:
         v = np.concatenate([f["draws"][key] for f in fits])
         lo, hi = np.quantile(v, [0.001, 0.999])
         lo, hi = min(lo, truth[key]), max(hi, truth[key])
         lim[key] = (lo - 0.08 * (hi - lo), hi + 0.08 * (hi - lo))
-        if key == "a":                                                       # the whole prior range, so that a flat posterior is seen to be flat
-            lim[key] = (PRIOR["a"][0] - 0.06, PRIOR["a"][1] + 0.06)
+        if key in box_of and hi - lo > 0.6 * (box_of[key][1] - box_of[key][0]):          # a posterior as wide as its prior: show the whole prior range
+            pad = 0.06 * (box_of[key][1] - box_of[key][0])
+            lim[key] = (box_of[key][0] - pad, box_of[key][1] + pad)
     guide = "a" not in f0["draws"]                                           # the line of constant 4mb + a - 2ma through the truth, when a is known
     for i, (ky, label_y) in enumerate(params):
         for j, (kx, label_x) in enumerate(params):
@@ -810,11 +881,12 @@ def _fit_figure(fits, params, path, title, observed, inferred, caption, bins=30,
     handles.append(Line2D([], [], color=PRIOR_GREY, lw=1.0, ls=(0, (1.2, 1.6)), label="prior"))
     if guide:
         handles.append(Line2D([], [], color=INK2, lw=0.9, ls=(0, (4, 2)), label=f"constant {COMBO}"))
-    y_legend = y_block + (cell + gap + 0.1 if "M" in f0["draws"] else 0.02)
+    skip = 1 if n <= 3 else 2                                                # corner columns left of the panel of the masses
+    y_legend = y_block + (skip * (cell + gap) + 0.1 if "M" in f0["draws"] else 0.02)
     fig.legend(handles=handles, loc="upper right", bbox_to_anchor=(fx(XC + Hc), fy(y_legend)), fontsize=8, handlelength=1.5, labelspacing=0.5, borderaxespad=0.0)
     if "M" in f0["draws"]:                                                   # the masses, in the empty corner
-        x0 = XC + cell + gap + 0.62
-        a_m = fig.add_axes(box(x0, y_block + 0.02, XC + Hc - x0, cell - 0.5))
+        x0 = XC + skip * (cell + gap) + 0.62
+        a_m = fig.add_axes(box(x0, y_block + 0.02, XC + Hc - x0, skip * (cell + gap) - gap - 0.5))
         a_m.axhline(0, color=INK, lw=0.9, zorder=2)
         for f in fits:
             q = np.quantile(f["draws"]["M"], [0.16, 0.5, 0.84], axis=0)
@@ -883,13 +955,13 @@ def fig_fits(rows, suffix=""):
         """First noise realisation that every run kept and converged on (the realisations are the same data in every run)."""
         return next((k for k in range(min(kept(r) for r in runs)) if all(r["conv"][k] for r in runs)), None)
 
-    def note(runs):
+    def note(runs, lower=True):
         n = sorted({int(r["cfg"]["chains"]) * int(r["cfg"]["samples"]) for r in runs})
         return (f"One mock cluster, one noise realisation. Contours enclose 68% and 95% of the {' and '.join(str(v) for v in n)} posterior draws "
-                f"(NUTS, {int(runs[0]['cfg']['chains'])} chains).\nLeft: the coloured line is the median and the band 68% of the emulator over these draws; "
-                "the lower panels are relative to Rotevol at the true inputs.")
+                f"(NUTS, {int(runs[0]['cfg']['chains'])} chains).\nLeft: the coloured line is the median and the band 68% of the emulator over these draws"
+                + ("; the lower panels are relative to Rotevol at the true inputs." if lower else "."))
 
-    P = dict(a=("a", "a"), b=("b", "b"), m=("m", "m"), age=("age", "age (Gyr)"))
+    P = dict(a=("a", "a"), b=("b", "b"), m=("m", "m"), age=("age", "age (Gyr)"), feh=("feh", "[Fe/H]"))
     periods = ("Observed", "rotation periods of 15 stars, with 5% noise")
     out = []
 
@@ -944,6 +1016,19 @@ def fig_fits(rows, suffix=""):
                                ("Inferred: inputs of the emulator", "posterior of b, m and the age (corner) and of the 15 masses (top right)"),
                                note([r]) + "\nReleased emulator, with its validation residuals as the emulator error in the likelihood. "
                                "Masses: posterior median and 68% interval. The age prior is centred on the true age."))
+
+    # every output observed, every input free
+    r = find("full", True, "random", "val", (1.0, 2.0, 0.3, 0.1, 0.6))
+    if r is not None and first_converged([r]) is not None:
+        fit = dict(name="released emulator", short="", color=BLUE, **_load_fit(r, first_converged([r])))
+        out.append(_fit_figure([fit], [P["feh"], P["a"], P["b"], P["m"], P["age"]], os.path.join(OUT, "fit_all_outputs.png"),
+                               "From all seven outputs of the emulator to all six inputs, for one mock cluster",
+                               ("Observed", "all seven outputs of 15 stars: Teff (0.007 dex), and rotation period, luminosity, coronal field, mass-loss rate,\n"
+                                            "turnover time and photospheric pressure (5% each)"),
+                               ("Inferred: inputs of the emulator", "posterior of [Fe/H], a, b, m and the age (corner) and of the 15 masses (top right); every input is free"),
+                               note([r], lower=False) + " Masses: posterior median and 68% interval.\nReleased emulator, with its validation residuals of "
+                               "every output as the emulator error in the likelihood. The true a = 1 is the lower edge of its prior range.\n"
+                               "An idealised case: coronal field, mass-loss rate, turnover time and photospheric pressure are not measured to 5% for real stars."))
     return [p for p in out if p]
 
 
