@@ -7,9 +7,6 @@ in JAX, so it runs under `jit`, `vmap` and `grad`.
 This is **version 2** of the emulator. The first version, with its own README, is in
 [`legacy_v1/`](legacy_v1/).
 
-> **The model bundle of version 2 is not on Zenodo yet.** Until it is uploaded, the quick start below stops
-> with a message that the bundle is missing. See [The model bundle](#the-model-bundle).
-
 | | |
 |---|---|
 | Inputs | mass, [Fe/H], the three wind-braking parameters `PMMA` (a), `PMMB` (b), `PMMM` (m), and an age |
@@ -229,15 +226,12 @@ have set `CUDA_VISIBLE_DEVICES` yourself the predictor leaves it alone.
 
 ### The model bundle
 
-**Status: not uploaded yet.** The archive will be published as the next version of the Zenodo record below.
-Until then the automatic download is switched off and the bundle has to be on disk.
-
 The trained model is not in this repository. It is one archive, `stellarev_v2_mid_single.zip` (10 MB, MD5
-`b52993f44cc41b7560404de79810b574`), on Zenodo in the record that also holds the checkpoints of the first
-version:
+`b52993f44cc41b7560404de79810b574`), on Zenodo in version v3 of the record that also holds the checkpoints
+of the first version (DOI [10.5281/zenodo.25384885](https://doi.org/10.5281/zenodo.25384885)):
 
 ```
-https://zenodo.org/records/19736518
+https://zenodo.org/records/25384885
 ```
 
 `CombinedPredictor()` downloads it into `release_v2/stellarev_v2_mid_single/` on first use and checks the

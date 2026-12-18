@@ -86,7 +86,7 @@ SAVE_DIR = os.path.join(HERE, "inference_results_v2")
 BUNDLE_ARCHIVE = "stellarev_v2_mid_single.zip"
 BUNDLE_MD5 = "b52993f44cc41b7560404de79810b574"      # of the archive written by `python emulator_single_v2.py --pack`
 BUNDLE_ZENODO_CONCEPT = 19736518
-BUNDLE_ZENODO_RECORD = None
+BUNDLE_ZENODO_RECORD = 25384885          # version v3 of the record, published 2026-12-18 (DOI 10.5281/zenodo.25384885)
 BUNDLE_ZENODO_URL = (f"https://zenodo.org/records/{BUNDLE_ZENODO_RECORD}/files/{BUNDLE_ARCHIVE}?download=1"
                      if BUNDLE_ZENODO_RECORD else None)
 
